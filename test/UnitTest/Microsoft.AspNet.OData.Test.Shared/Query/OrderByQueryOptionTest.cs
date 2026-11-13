@@ -25,6 +25,78 @@ namespace Microsoft.AspNet.OData.Test.Query
 {
     public class OrderByQueryOptionTest
     {
+        [Theory]
+        [InlineData(50, 50, false)]
+        [InlineData(50, 51, true)]
+        public void OrderByClause_SharesAliasBudgetAcrossClausesAndRejectsOnEveryAccess(int firstLength, int secondLength, bool exceedsLimit)
+        {
+            var builder = ODataConventionModelBuilderFactory.Create();
+            builder.EntitySet<Customer>("Customers");
+            IEdmModel model = builder.GetEdmModel();
+            var values = new Dictionary<string, string> { { "$orderby", "@a0,@b0" } };
+            foreach (string prefix in new[] { "a", "b" })
+            {
+                int chainLength = prefix == "a" ? firstLength : secondLength;
+                for (int i = 0; i < chainLength - 1; i++)
+                {
+                    values.Add("@" + prefix + i, "@" + prefix + (i + 1));
+                }
+                values.Add("@" + prefix + (chainLength - 1), "CustomerId");
+            }
+            var parser = new ODataQueryOptionParser(model, model.FindDeclaredEntitySet("Customers").EntityType(), model.FindDeclaredEntitySet("Customers"), values);
+            var option = new OrderByQueryOption("@a0,@b0", new ODataQueryContext(model, typeof(Customer)), parser);
+
+            if (exceedsLimit)
+            {
+                ExceptionAssert.Throws<ODataException>(() => option.OrderByClause, "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+                ExceptionAssert.Throws<ODataException>(() => option.OrderByClause, "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+            }
+            else
+            {
+                Assert.NotNull(option.OrderByClause.ThenBy);
+            }
+        }
+
+        [Fact]
+        public void OrderByClause_TranslatesBranchingAliasesWithinBudget()
+        {
+            var builder = ODataConventionModelBuilderFactory.Create();
+            builder.EntitySet<Customer>("Customers");
+            IEdmModel model = builder.GetEdmModel();
+            var values = new Dictionary<string, string> { { "$orderby", "@p0" } };
+            for (int i = 0; i < 5; i++)
+            {
+                values.Add("@p" + i, "@p" + (i + 1) + " add @p" + (i + 1));
+            }
+            values.Add("@p5", "CustomerId");
+            var parser = new ODataQueryOptionParser(model, model.FindDeclaredEntitySet("Customers").EntityType(), model.FindDeclaredEntitySet("Customers"), values);
+            var option = new OrderByQueryOption("@p0", new ODataQueryContext(model, typeof(Customer)), parser);
+
+            Assert.IsType<BinaryOperatorNode>(option.OrderByClause.Expression);
+        }
+
+        [Fact]
+        public void OrderByClause_RejectsCombinedBranchingAliasesOnEveryAccess()
+        {
+            var builder = ODataConventionModelBuilderFactory.Create();
+            builder.EntitySet<Customer>("Customers");
+            IEdmModel model = builder.GetEdmModel();
+            var values = new Dictionary<string, string> { { "$orderby", "@a0,@b0" } };
+            foreach (string prefix in new[] { "a", "b" })
+            {
+                for (int i = 0; i < 5; i++)
+                {
+                    values.Add("@" + prefix + i, "@" + prefix + (i + 1) + " add @" + prefix + (i + 1));
+                }
+                values.Add("@" + prefix + "5", "CustomerId");
+            }
+            var parser = new ODataQueryOptionParser(model, model.FindDeclaredEntitySet("Customers").EntityType(), model.FindDeclaredEntitySet("Customers"), values);
+            var option = new OrderByQueryOption("@a0,@b0", new ODataQueryContext(model, typeof(Customer)), parser);
+
+            ExceptionAssert.Throws<ODataException>(() => option.OrderByClause, "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+            ExceptionAssert.Throws<ODataException>(() => option.OrderByClause, "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+        }
+
         [Fact]
         public void ConstructorNullContextThrows()
         {

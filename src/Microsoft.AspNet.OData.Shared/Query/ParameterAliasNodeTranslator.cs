@@ -6,6 +6,7 @@
 //------------------------------------------------------------------------------
 
 using System.Collections.Generic;
+using System.Diagnostics.Contracts;
 using System.Linq;
 using Microsoft.AspNet.OData.Common;
 using Microsoft.OData;
@@ -270,6 +271,8 @@ namespace Microsoft.AspNet.OData.Query
         /// <returns>The translated node.</returns>
         public override QueryNode Visit(ParameterAliasNode nodeIn)
         {
+            Contract.Assert(nodeIn != null);
+
             SingleValueNode node;
             if (!_parameterAliasNode.TryGetValue(nodeIn.Alias, out node) || node == null)
             {

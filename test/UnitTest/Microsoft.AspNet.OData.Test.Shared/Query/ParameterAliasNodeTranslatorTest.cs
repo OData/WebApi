@@ -52,6 +52,135 @@ namespace Microsoft.AspNet.OData.Test.Query
         }
 
         [Fact]
+        public void ParameterAliasExpansion_RejectsCyclesAndBranching()
+        {
+            var aliases = new Dictionary<string, SingleValueNode> { { "@cycle", new ParameterAliasNode("@cycle", null) } };
+            var translator = new ParameterAliasNodeTranslator(aliases);
+
+            Assert.Throws<ODataException>(() => new ParameterAliasNode("@cycle", null).Accept(translator));
+
+            aliases = new Dictionary<string, SingleValueNode> { { "@p0", new ConstantNode(1) } };
+            for (int i = 1; i <= 7; i++)
+            {
+                aliases.Add("@p" + i, new BinaryOperatorNode(BinaryOperatorKind.Add, new ParameterAliasNode("@p" + (i - 1), EdmCoreModel.Instance.GetInt32(false)), new ParameterAliasNode("@p" + (i - 1), EdmCoreModel.Instance.GetInt32(false))));
+            }
+
+            translator = new ParameterAliasNodeTranslator(aliases);
+            Assert.Throws<ODataException>(() => new ParameterAliasNode("@p7", null).Accept(translator));
+        }
+
+        [Theory]
+        [InlineData(100, false)]
+        [InlineData(101, true)]
+        public void ParameterAliasExpansion_EnforcesExactBoundary(int length, bool exceedsLimit)
+        {
+            var aliases = new Dictionary<string, SingleValueNode>();
+            for (int i = 0; i < length - 1; i++)
+            {
+                aliases.Add("@p" + i, new ParameterAliasNode("@p" + (i + 1), null));
+            }
+            aliases.Add("@p" + (length - 1), new ConstantNode(123));
+            var translator = new ParameterAliasNodeTranslator(aliases);
+            var node = new ParameterAliasNode("@p0", null);
+
+            if (exceedsLimit)
+            {
+                var exception = Assert.Throws<ODataException>(() => node.Accept(translator));
+                Assert.Equal("The parameter alias expansion count exceeds the maximum allowed value of '100'.", exception.Message);
+            }
+            else
+            {
+                Assert.Equal(123, Assert.IsType<ConstantNode>(node.Accept(translator)).Value);
+            }
+        }
+
+        [Fact]
+        public void ParameterAliasExpansion_RejectsMutualCycle()
+        {
+            var aliases = new Dictionary<string, SingleValueNode> { { "@first", new ParameterAliasNode("@second", null) }, { "@second", new ParameterAliasNode("@first", null) } };
+            var translator = new ParameterAliasNodeTranslator(aliases);
+
+            ExceptionAssert.Throws<ODataException>(() => new ParameterAliasNode("@first", null).Accept(translator), "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+        }
+
+        [Theory]
+        [InlineData("null")]
+        [InlineData("clear")]
+        [InlineData("remove")]
+        public void ParameterAliasExpansion_UsesCurrentDictionaryWhenAliasIsUnavailable(string mutation)
+        {
+            var aliases = new Dictionary<string, SingleValueNode> { { "@p", mutation == "null" ? null : new ConstantNode(123) } };
+            var translator = new ParameterAliasNodeTranslator(aliases);
+            if (mutation == "clear")
+            {
+                aliases.Clear();
+            }
+            else if (mutation == "remove")
+            {
+                aliases.Remove("@p");
+            }
+
+            Assert.Null(Assert.IsType<ConstantNode>(new ParameterAliasNode("@p", null).Accept(translator)).Value);
+        }
+
+        [Fact]
+        public void ParameterAliasExpansion_UsesCurrentValueAfterAliasIsReAdded()
+        {
+            var aliases = new Dictionary<string, SingleValueNode> { { "@p", new ConstantNode(123) } };
+            var translator = new ParameterAliasNodeTranslator(aliases);
+            aliases.Remove("@p");
+            var updated = new ConstantNode(456);
+            aliases.Add("@p", updated);
+
+            Assert.Same(updated, new ParameterAliasNode("@p", null).Accept(translator));
+        }
+
+        [Fact]
+        public void ParameterAliasExpansion_ResolvesMultipleAliases()
+        {
+            var first = new ConstantNode(123);
+            var second = new ConstantNode(456);
+            var translator = new ParameterAliasNodeTranslator(new Dictionary<string, SingleValueNode> { { "@first", first }, { "@second", second } });
+
+            Assert.Same(first, new ParameterAliasNode("@first", null).Accept(translator));
+            Assert.Same(second, new ParameterAliasNode("@second", null).Accept(translator));
+        }
+
+        [Fact]
+        public void ParameterAliasExpansion_DoesNotCountNonAliasNodes()
+        {
+            var aliases = new Dictionary<string, SingleValueNode>();
+            for (int i = 0; i < 99; i++)
+            {
+                aliases.Add("@p" + i, new ParameterAliasNode("@p" + (i + 1), null));
+            }
+            aliases.Add("@p99", new ConstantNode(123));
+            var translator = new ParameterAliasNodeTranslator(aliases);
+            for (int i = 0; i < 101; i++)
+            {
+                new ConstantNode(i).Accept(translator);
+            }
+
+            Assert.Equal(123, Assert.IsType<ConstantNode>(new ParameterAliasNode("@p0", null).Accept(translator)).Value);
+        }
+
+        [Fact]
+        public void ParameterAliasExpansion_IsIsolatedBetweenTranslators()
+        {
+            var aliases = new Dictionary<string, SingleValueNode>();
+            for (int i = 0; i < 99; i++)
+            {
+                aliases.Add("@p" + i, new ParameterAliasNode("@p" + (i + 1), null));
+            }
+            aliases.Add("@p99", new ConstantNode(123));
+            var first = new ParameterAliasNodeTranslator(aliases);
+            var second = new ParameterAliasNodeTranslator(new Dictionary<string, SingleValueNode>(aliases));
+
+            Assert.Equal(123, Assert.IsType<ConstantNode>(new ParameterAliasNode("@p0", null).Accept(first)).Value);
+            Assert.Equal(123, Assert.IsType<ConstantNode>(new ParameterAliasNode("@p0", null).Accept(second)).Value);
+        }
+
+        [Fact]
         public void Constructor_Throws_NullParameterAliasNodes()
         {
             // Arrange & Act & Assert

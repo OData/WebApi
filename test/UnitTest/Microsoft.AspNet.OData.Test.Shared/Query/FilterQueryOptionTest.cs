@@ -27,6 +27,25 @@ namespace Microsoft.AspNet.OData.Test.Query
 {
     public class FilterQueryOptionTest
     {
+        [Fact]
+        public void FilterClause_RejectsExcessiveAliasExpansionOnEveryAccess()
+        {
+            var builder = ODataConventionModelBuilderFactory.Create();
+            builder.EntitySet<Customer>("Customers");
+            IEdmModel model = builder.GetEdmModel();
+            var values = new Dictionary<string, string> { { "$filter", "@p0 eq 1" } };
+            for (int i = 0; i < 100; i++)
+            {
+                values.Add("@p" + i, "@p" + (i + 1));
+            }
+            values.Add("@p100", "CustomerId");
+            var parser = new ODataQueryOptionParser(model, model.FindDeclaredEntitySet("Customers").EntityType(), model.FindDeclaredEntitySet("Customers"), values);
+            var option = new FilterQueryOption("@p0 eq 1", new ODataQueryContext(model, typeof(Customer)), parser);
+
+            ExceptionAssert.Throws<ODataException>(() => option.FilterClause, "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+            ExceptionAssert.Throws<ODataException>(() => option.FilterClause, "The parameter alias expansion count exceeds the maximum allowed value of '100'.");
+        }
+
         // Legal filter queries usable against CustomerFilterTestData.
         // Tuple is: filter, expected list of customer ID's
         public static TheoryDataSet<string, int[]> CustomerTestFilters

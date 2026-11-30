@@ -6,6 +6,7 @@
 //------------------------------------------------------------------------------
 
 using System;
+using System.Collections.Generic;
 
 namespace Microsoft.AspNet.OData
 {
@@ -33,6 +34,25 @@ namespace Microsoft.AspNet.OData
         internal static bool IsDeltaOfT(Type type)
         {
             return type != null && TypeHelper.IsGenericType(type) && type.GetGenericTypeDefinition() == typeof(Delta<>);
+        }
+
+        // The defaults keep opaque IDelta and non-Delta<T> implementations on their
+        // established GetInstance/CopyChangedValues path.
+        internal virtual bool CollectNonReusableDeltas(ref HashSet<TypedDelta> nonReusableDeltas)
+        {
+            return false;
+        }
+
+        internal virtual bool IsCurrentInstance(object instance)
+        {
+            return false;
+        }
+
+        internal virtual bool TryCopyChangedValues(object original, TypedDelta classificationRoot, ref bool? nestedInstancesClassified,
+            ref HashSet<TypedDelta> nonReusableDeltas, out object result)
+        {
+            result = null;
+            return false;
         }
     }
 }

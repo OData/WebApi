@@ -63,13 +63,10 @@ namespace Microsoft.AspNet.OData.Query
 
             IEnumerable<IEdmNavigationProperty> navigationProperties = edmStructuredType.NavigationProperties();
 
-            int count = 0;
-
             HashSet<string> navPropNames = new HashSet<string>();
 
             foreach (IEdmNavigationProperty navProp in navigationProperties)
             {
-                count++;
                 string clrPropertyName = EdmLibHelpers.GetClrPropertyName(navProp, model);
                 PropertyInfo prop = type.GetProperty(clrPropertyName);
 
@@ -87,7 +84,7 @@ namespace Microsoft.AspNet.OData.Query
                         if (!navPropNames.Contains(navProp.Name))
                         {
                             expandString += !isNestedExpand ? "" : "(";
-                            expandString += count > 1 ? "," + navProp.Name : string.Concat("$expand=", navProp.Name);
+                            expandString += navPropNames.Count > 0 ? "," + navProp.Name : string.Concat("$expand=", navProp.Name);
                             navPropNames.Add(navProp.Name);
                             expandString += GenerateExpandQueryStringInternal(navPropValue, model, true);
                         }
@@ -109,7 +106,7 @@ namespace Microsoft.AspNet.OData.Query
                         if (!navPropNames.Contains(navProp.Name))
                         {
                             expandString += !isNestedExpand ? "" : "(";
-                            expandString += count > 1 ? "," + navProp.Name : string.Concat("$expand=", navProp.Name);
+                            expandString += navPropNames.Count > 0 ? "," + navProp.Name : string.Concat("$expand=", navProp.Name);
                             navPropNames.Add(navProp.Name);
                             expandString += GenerateExpandQueryStringInternal(navPropValue, model, true);
                         }

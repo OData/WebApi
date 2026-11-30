@@ -50,6 +50,21 @@ namespace Microsoft.AspNet.OData.Test.Query
         }
 
         [Fact]
+        public void OneLevelExpand_UsesExpandPrefixAfterNullNavigationProperty()
+        {
+            Employee employee = new Employee()
+            {
+                ID = 1,
+                NewFriends = new List<NewFriend> { new NewFriend() { Id = 1001 } }
+            };
+
+            string expected = "$expand=NewFriends";
+            string actual = expandQueryBuilder.GenerateExpandQueryParameter(employee, model);
+
+            Assert.Equal(expected, actual);
+        }
+
+        [Fact]
         public void TwoLevelsExpand()
         {
             Employee employee = new Employee()

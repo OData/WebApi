@@ -13,6 +13,7 @@ using System.Globalization;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.Serialization;
+using Microsoft.AspNet.OData.Builder;
 using Microsoft.AspNet.OData.Extensions;
 using Microsoft.AspNet.OData.Test.Common;
 using Microsoft.AspNet.OData.Test.Common.Models;
@@ -48,6 +49,1283 @@ namespace Microsoft.AspNet.OData.Test
     public class DeltaTest
     {
         private readonly string testNameSpace = "Microsoft.AspNet.OData.Test";
+
+        [Theory]
+        [InlineData(false, "null")]
+        [InlineData(true, "null")]
+        [InlineData(false, "empty")]
+        [InlineData(true, "empty")]
+        [InlineData(false, "populated")]
+        [InlineData(true, "populated")]
+        [InlineData(false, "cleared")]
+        [InlineData(true, "cleared")]
+        [InlineData(false, "readded")]
+        [InlineData(true, "readded")]
+        [InlineData(false, "unrestricted")]
+        [InlineData(true, "unrestricted")]
+        [InlineData(false, "existing")]
+        [InlineData(true, "existing")]
+        public void ApplyNestedChanges_PreservesAnnotationContainerOnFreshChild(bool put, string mode)
+        {
+            var delta = new Delta<AnnotatedParent>();
+            var child = new Delta<AnnotatedAddress>(typeof(AnnotatedAddress), null, null, true, typeof(AnnotatedAddress).GetProperty("InstanceAnnotations"));
+            child.TrySetPropertyValue("City", "Incoming");
+            child.TrySetPropertyValue("State", "Incoming state");
+            IODataInstanceAnnotationContainer container = mode == "null" ? null : new ODataInstanceAnnotationContainer();
+            if (container != null && mode != "empty")
+            {
+                container.AddResourceAnnotation("NS.Note", "Resource");
+                container.AddPropertyAnnotation("City", "NS.Note", "Property");
+            }
+
+            Assert.True(child.TrySetPropertyValue("InstanceAnnotations", container));
+            if (mode == "cleared" || mode == "readded")
+            {
+                Assert.True(child.TrySetPropertyValue("InstanceAnnotations", null));
+                if (mode == "readded")
+                {
+                    Assert.True(child.TrySetPropertyValue("InstanceAnnotations", container));
+                }
+                else
+                {
+                    container = null;
+                }
+            }
+
+            if (mode != "unrestricted")
+            {
+                child.UpdatableProperties.Remove("State");
+            }
+
+            delta.TrySetPropertyValue("Address", child);
+            var existingContainer = new ODataInstanceAnnotationContainer();
+            var existing = new AnnotatedAddress { City = "Old", State = "Existing", InstanceAnnotations = existingContainer };
+            var target = new AnnotatedParent { Address = mode == "existing" ? existing : null };
+            if (put)
+            {
+                delta.Put(target);
+            }
+            else
+            {
+                delta.Patch(target);
+            }
+
+            Assert.Equal("Incoming", target.Address.City);
+            Assert.Equal(mode == "existing" ? "Existing" : mode == "unrestricted" ? "Incoming state" : null, target.Address.State);
+            Assert.Same(mode == "existing" ? existingContainer : container, target.Address.InstanceAnnotations);
+            Assert.Same(container, child.GetInstance().InstanceAnnotations);
+            Assert.Equal("Incoming state", child.GetInstance().State);
+            if (mode == "existing")
+            {
+                Assert.Same(existing, target.Address);
+            }
+            else if (mode == "unrestricted")
+            {
+                Assert.Same(child.GetInstance(), target.Address);
+            }
+            else
+            {
+                Assert.NotSame(child.GetInstance(), target.Address);
+            }
+
+            if (container != null && mode != "empty" && mode != "existing")
+            {
+                Assert.Equal("Resource", target.Address.InstanceAnnotations.GetResourceAnnotation("NS.Note"));
+                Assert.Equal("Property", target.Address.InstanceAnnotations.GetPropertyAnnotation("City", "NS.Note"));
+            }
+        }
+
+        [Theory]
+        [InlineData(false, "base")]
+        [InlineData(true, "base")]
+        [InlineData(false, "derived")]
+        [InlineData(true, "derived")]
+        [InlineData(false, "null")]
+        [InlineData(true, "null")]
+        [InlineData(false, "complex")]
+        [InlineData(true, "complex")]
+        public void ApplyNestedChanges_PreservesExistingTargetTypeBehavior(bool put, string targetType)
+        {
+            var delta = new Delta<CustomerEntity>();
+            IDelta address = targetType == "complex" ? (IDelta)new Delta<AddressEntity>(typeof(DerivedAddressEntity), null, null, isComplexType: true) : new Delta<DerivedAddressEntity>();
+            Assert.True(address.TrySetPropertyValue("City", "Updated"));
+            Assert.True(delta.TrySetPropertyValue("Address", address));
+            AddressEntity existing = targetType == "null" ? null : targetType == "derived" ? new DerivedAddressEntity { City = "Existing" } : new AddressEntity { City = "Existing" };
+            var original = new CustomerEntity { Address = existing };
+
+            if (targetType == "base")
+            {
+                if (put)
+                {
+                    Assert.Throws<Microsoft.CSharp.RuntimeBinder.RuntimeBinderException>(() => delta.Put(original));
+                }
+                else
+                {
+                    Assert.Throws<Microsoft.CSharp.RuntimeBinder.RuntimeBinderException>(() => delta.Patch(original));
+                }
+
+                Assert.Same(existing, original.Address);
+                Assert.Equal("Existing", original.Address.City);
+            }
+            else
+            {
+                if (put)
+                {
+                    delta.Put(original);
+                }
+                else
+                {
+                    delta.Patch(original);
+                }
+
+                Assert.IsType<DerivedAddressEntity>(original.Address);
+                Assert.Equal("Updated", original.Address.City);
+                if (targetType == "derived")
+                {
+                    Assert.Same(existing, original.Address);
+                }
+                else
+                {
+                    Assert.NotSame(existing, original.Address);
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData(false, false, "scalar")]
+        [InlineData(true, false, "scalar")]
+        [InlineData(false, true, "scalar")]
+        [InlineData(true, true, "scalar")]
+        [InlineData(false, false, "null")]
+        [InlineData(true, false, "null")]
+        [InlineData(false, true, "null")]
+        [InlineData(true, true, "null")]
+        [InlineData(false, false, "object")]
+        [InlineData(true, false, "object")]
+        [InlineData(false, true, "object")]
+        [InlineData(true, true, "object")]
+        [InlineData(false, false, "delta")]
+        [InlineData(true, false, "delta")]
+        [InlineData(false, true, "delta")]
+        [InlineData(true, true, "delta")]
+        [InlineData(false, false, "custom")]
+        [InlineData(true, false, "custom")]
+        [InlineData(false, true, "custom")]
+        [InlineData(true, true, "custom")]
+        [InlineData(false, false, "readd")]
+        [InlineData(true, false, "readd")]
+        [InlineData(false, true, "readd")]
+        [InlineData(true, true, "readd")]
+        public void ApplyDynamicChanges_HonorsBackingDictionaryReplacements(bool put, bool materializeParent, string replacement)
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var originalProfile = new Delta<DynamicValue>();
+            Assert.True(originalProfile.TrySetPropertyValue("Allowed", "Obsolete"));
+            Assert.True(originalProfile.TrySetPropertyValue("Blocked", "Obsolete"));
+            Assert.True(delta.TrySetPropertyValue("Profile", originalProfile));
+            var sibling = new Delta<DynamicValue>();
+            Assert.True(sibling.TrySetPropertyValue("Allowed", "Sibling"));
+            Assert.True(sibling.TrySetPropertyValue("Blocked", "Blocked"));
+            sibling.UpdatableProperties.Remove("Blocked");
+            Assert.True(delta.TrySetPropertyValue("Sibling", sibling));
+            Assert.True(delta.TrySetPropertyValue("Neighbor", "Neighbor"));
+            if (materializeParent)
+            {
+                delta.Patch(delta.GetInstance());
+            }
+
+            IDictionary<string, object> backing = delta.GetInstance().DynamicProperties;
+            object replacementValue;
+            Delta<DynamicValue> replacementDelta = null;
+            if (replacement == "scalar")
+            {
+                replacementValue = "Replacement";
+            }
+            else if (replacement == "null")
+            {
+                replacementValue = null;
+            }
+            else if (replacement == "delta")
+            {
+                replacementDelta = new Delta<DynamicValue>();
+                Assert.True(replacementDelta.TrySetPropertyValue("Allowed", "BuiltIn"));
+                Assert.True(replacementDelta.TrySetPropertyValue("Blocked", "Filtered"));
+                replacementDelta.UpdatableProperties.Remove("Blocked");
+                replacementValue = replacementDelta;
+            }
+            else if (replacement == "custom")
+            {
+                var custom = new CompatibleDelta();
+                Assert.True(custom.TrySetPropertyValue("Allowed", "Custom"));
+                Assert.True(custom.TrySetPropertyValue("Other", "CustomOther"));
+                replacementValue = custom;
+            }
+            else
+            {
+                replacementValue = new DynamicValue { Allowed = replacement == "readd" ? "Readded" : "Plain", Blocked = "PlainBlocked" };
+            }
+
+            if (replacement == "readd")
+            {
+                backing.Remove("Profile");
+            }
+            backing["Profile"] = replacementValue;
+            var first = new DynamicOpenEntity();
+            var second = new DynamicOpenEntity();
+
+            if (put)
+            {
+                delta.Put(first);
+                delta.Put(second);
+            }
+            else
+            {
+                delta.Patch(first);
+                delta.Patch(second);
+            }
+
+            Assert.Equal("Neighbor", first.DynamicProperties["Neighbor"]);
+            Assert.Equal("Neighbor", second.DynamicProperties["Neighbor"]);
+            Assert.Equal("Sibling", Assert.IsType<DynamicValue>(first.DynamicProperties["Sibling"]).Allowed);
+            Assert.Null(Assert.IsType<DynamicValue>(first.DynamicProperties["Sibling"]).Blocked);
+            Assert.Equal("Sibling", Assert.IsType<DynamicValue>(second.DynamicProperties["Sibling"]).Allowed);
+            Assert.Null(Assert.IsType<DynamicValue>(second.DynamicProperties["Sibling"]).Blocked);
+            Assert.Equal("Obsolete", originalProfile.GetInstance().Allowed);
+            Assert.Equal("Obsolete", originalProfile.GetInstance().Blocked);
+            if (replacement == "scalar")
+            {
+                Assert.Equal("Replacement", first.DynamicProperties["Profile"]);
+                Assert.Equal("Replacement", second.DynamicProperties["Profile"]);
+            }
+            else if (replacement == "null")
+            {
+                Assert.False(first.DynamicProperties.ContainsKey("Profile"));
+                Assert.False(second.DynamicProperties.ContainsKey("Profile"));
+            }
+            else
+            {
+                DynamicValue firstProfile = Assert.IsType<DynamicValue>(first.DynamicProperties["Profile"]);
+                DynamicValue secondProfile = Assert.IsType<DynamicValue>(second.DynamicProperties["Profile"]);
+                Assert.Equal(replacement == "delta" ? "BuiltIn" : replacement == "custom" ? "Custom" : replacement == "readd" ? "Readded" : "Plain", firstProfile.Allowed);
+                Assert.Equal(firstProfile.Allowed, secondProfile.Allowed);
+                Assert.Equal(replacement == "object" || replacement == "readd" ? "PlainBlocked" : null, firstProfile.Blocked);
+                Assert.Equal(replacement == "custom" ? "CustomOther" : null, firstProfile.Other);
+                if (replacement == "object" || replacement == "readd")
+                {
+                    Assert.Same(replacementValue, firstProfile);
+                    Assert.Same(replacementValue, secondProfile);
+                }
+            }
+
+            if (replacementDelta != null)
+            {
+                delta.Patch(delta.GetInstance());
+                replacementDelta.Clear();
+                Assert.True(replacementDelta.TrySetPropertyValue("Allowed", "BuiltInCurrent"));
+                var current = new DynamicOpenEntity();
+                delta.Patch(current);
+                DynamicValue currentProfile = Assert.IsType<DynamicValue>(current.DynamicProperties["Profile"]);
+                Assert.Equal("BuiltInCurrent", currentProfile.Allowed);
+                Assert.Null(currentProfile.Blocked);
+            }
+        }
+
+        [Theory]
+        [InlineData(false, false, "default")]
+        [InlineData(true, false, "default")]
+        [InlineData(false, true, "default")]
+        [InlineData(true, true, "default")]
+        [InlineData(false, false, "clear")]
+        [InlineData(true, false, "clear")]
+        [InlineData(false, true, "clear")]
+        [InlineData(true, true, "clear")]
+        [InlineData(false, false, "empty")]
+        [InlineData(true, false, "empty")]
+        [InlineData(false, true, "empty")]
+        [InlineData(true, true, "empty")]
+        public void ApplyDynamicChanges_AcceptsCompatibleCustomDelta(bool put, bool typed, string mode)
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            IDelta profile = typed ? (IDelta)new CompatibleTypedDelta() : new CompatibleDelta();
+            Assert.True(profile.TrySetPropertyValue("Allowed", "Initial"));
+            Assert.True(profile.TrySetPropertyValue("Blocked", "Blocked"));
+            if (mode == "clear" || mode == "empty")
+            {
+                profile.Clear();
+            }
+
+            if (mode != "empty")
+            {
+                Assert.True(profile.TrySetPropertyValue("Allowed", "Allowed"));
+                Assert.True(profile.TrySetPropertyValue("Other", null));
+            }
+            Assert.True(delta.TrySetPropertyValue("Profile", profile));
+            Assert.True(delta.TrySetPropertyValue("Scalar", "Replacement"));
+            Assert.True(delta.TrySetPropertyValue("Removed", null));
+            var builtIn = new Delta<DynamicValue>();
+            Assert.True(builtIn.TrySetPropertyValue("Allowed", "BuiltIn"));
+            Assert.True(delta.TrySetPropertyValue("BuiltIn", builtIn));
+            var original = new DynamicOpenEntity
+            {
+                DynamicProperties = new Dictionary<string, object>
+                {
+                    { "Removed", "Existing" },
+                    { "Unrelated", "Retained" }
+                }
+            };
+
+            if (put)
+            {
+                delta.Put(original);
+            }
+            else
+            {
+                delta.Patch(original);
+            }
+
+            var result = Assert.IsType<DynamicValue>(original.DynamicProperties["Profile"]);
+            Assert.Equal(mode == "empty" ? null : "Allowed", result.Allowed);
+            Assert.Equal(mode == "default" ? "Blocked" : null, result.Blocked);
+            Assert.Null(result.Other);
+            Assert.Equal("Replacement", original.DynamicProperties["Scalar"]);
+            Assert.False(original.DynamicProperties.ContainsKey("Removed"));
+            Assert.Equal("BuiltIn", Assert.IsType<DynamicValue>(original.DynamicProperties["BuiltIn"]).Allowed);
+            Assert.Equal(!put, original.DynamicProperties.ContainsKey("Unrelated"));
+        }
+
+        [Fact]
+        public void ApplyDynamicChanges_PreservesDeltaSubclassCopyChangedValues()
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var profile = new CustomCopyDelta();
+            Assert.True(profile.TrySetPropertyValue("Allowed", "Framework"));
+            Assert.True(delta.TrySetPropertyValue("Profile", profile));
+            var original = new DynamicOpenEntity();
+
+            delta.Patch(original);
+
+            DynamicValue result = Assert.IsType<DynamicValue>(original.DynamicProperties["Profile"]);
+            Assert.Equal("Custom", result.Allowed);
+        }
+
+        [Theory]
+        [InlineData(false, "initial")]
+        [InlineData(true, "initial")]
+        [InlineData(false, "materialized")]
+        [InlineData(true, "materialized")]
+        [InlineData(false, "cleared")]
+        [InlineData(true, "cleared")]
+        [InlineData(false, "readded")]
+        [InlineData(true, "readded")]
+        public void ApplyDynamicChanges_InvokesSubclassCopyAfterMaterialization(bool put, string mode)
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var firstChild = new Delta<DynamicValue>();
+            firstChild.TrySetPropertyValue("Allowed", "First");
+            delta.TrySetPropertyValue("First", firstChild);
+            var child = new CustomCopyDelta();
+            child.TrySetPropertyValue("Allowed", "Incoming");
+            delta.TrySetPropertyValue("Profile", child);
+            delta.TrySetPropertyValue("Neighbor", "Kept");
+            if (mode != "initial")
+            {
+                delta.Patch(delta.GetInstance());
+            }
+            if (mode == "cleared")
+            {
+                child.Clear();
+            }
+            else if (mode == "readded")
+            {
+                delta.TrySetPropertyValue("Profile", null);
+                delta.TrySetPropertyValue("Profile", child);
+            }
+            child.TrySetPropertyValue("Allowed", "Later");
+            var first = new DynamicOpenEntity();
+            var second = new DynamicOpenEntity();
+
+            if (put)
+            {
+                delta.Put(first);
+            }
+            else
+            {
+                delta.Patch(first);
+            }
+            Assert.Equal("Custom", Assert.IsType<DynamicValue>(first.DynamicProperties["Profile"]).Allowed);
+            child.TrySetPropertyValue("Allowed", "LaterAgain");
+            if (put)
+            {
+                delta.Put(second);
+            }
+            else
+            {
+                delta.Patch(second);
+            }
+
+            Assert.Equal("Custom", Assert.IsType<DynamicValue>(second.DynamicProperties["Profile"]).Allowed);
+            Assert.Equal("First", Assert.IsType<DynamicValue>(first.DynamicProperties["First"]).Allowed);
+            Assert.Equal("First", Assert.IsType<DynamicValue>(second.DynamicProperties["First"]).Allowed);
+            Assert.Equal("Kept", second.DynamicProperties["Neighbor"]);
+        }
+
+        [Theory]
+        [InlineData(false, false, false)]
+        [InlineData(true, false, false)]
+        [InlineData(false, true, false)]
+        [InlineData(true, true, false)]
+        [InlineData(false, false, true)]
+        [InlineData(true, false, true)]
+        [InlineData(false, true, true)]
+        [InlineData(true, true, true)]
+        public void ApplyNestedChanges_PreservesUnfilteredSiblingInstances(bool put, bool existingParent, bool multipleFilteredBranches)
+        {
+            PropertyInfo rootDynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            PropertyInfo branchDynamicProperties = typeof(DynamicBranch).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, rootDynamicProperties);
+            var restrictedBranch = new Delta<DynamicBranch>(typeof(DynamicBranch), null, branchDynamicProperties);
+            var restrictedLeaf = new Delta<DynamicValue>();
+            Assert.True(restrictedLeaf.TrySetPropertyValue("Allowed", "Restricted"));
+            Assert.True(restrictedLeaf.TrySetPropertyValue("Blocked", "Blocked"));
+            restrictedLeaf.UpdatableProperties.Remove("Blocked");
+            Assert.True(restrictedBranch.TrySetPropertyValue("DeclaredLeaf", restrictedLeaf));
+            var branchSafeLeaf = new EqualDelta<DynamicValue>(typeof(DynamicValue), null, null);
+            Assert.True(branchSafeLeaf.TrySetPropertyValue("Allowed", "Sibling"));
+            Assert.True(restrictedBranch.TrySetPropertyValue("SafeLeaf", branchSafeLeaf));
+            Assert.True(delta.TrySetPropertyValue("DeclaredBranch", restrictedBranch));
+            var safeBranch = new EqualDelta<DynamicBranch>(typeof(DynamicBranch), null, branchDynamicProperties);
+            var safeLeaf = new Delta<DynamicValue>();
+            Assert.True(safeLeaf.TrySetPropertyValue("Allowed", "Safe"));
+            Assert.True(safeBranch.TrySetPropertyValue("DeclaredLeaf", safeLeaf));
+            Assert.True(delta.TrySetPropertyValue("SafeBranch", safeBranch));
+            EqualDelta<DynamicBranch> secondRestrictedBranch = null;
+            if (multipleFilteredBranches)
+            {
+                secondRestrictedBranch = new EqualDelta<DynamicBranch>(typeof(DynamicBranch), null, branchDynamicProperties);
+                var secondRestrictedLeaf = new Delta<DynamicValue>();
+                Assert.True(secondRestrictedLeaf.TrySetPropertyValue("Allowed", "Second"));
+                Assert.True(secondRestrictedLeaf.TrySetPropertyValue("Blocked", "Blocked"));
+                secondRestrictedLeaf.UpdatableProperties.Remove("Blocked");
+                Assert.True(secondRestrictedBranch.TrySetPropertyValue("DeclaredLeaf", secondRestrictedLeaf));
+                Assert.True(delta.TrySetPropertyValue("SecondRestrictedBranch", secondRestrictedBranch));
+            }
+
+            var existingBranch = new DynamicBranch
+            {
+                DeclaredLeaf = new DynamicValue { Allowed = "Original", Blocked = "Retained" },
+                DynamicProperties = new Dictionary<string, object>()
+            };
+            var original = new DynamicOpenEntity
+            {
+                DeclaredBranch = existingParent ? existingBranch : null,
+                DynamicProperties = new Dictionary<string, object>()
+            };
+
+            if (put)
+            {
+                delta.Put(original);
+            }
+            else
+            {
+                delta.Patch(original);
+            }
+
+            Assert.Equal("Restricted", original.DeclaredBranch.DeclaredLeaf.Allowed);
+            Assert.Equal(existingParent ? "Retained" : null, original.DeclaredBranch.DeclaredLeaf.Blocked);
+            Assert.Equal(existingParent, ReferenceEquals(existingBranch, original.DeclaredBranch));
+            Assert.Same(branchSafeLeaf.GetInstance(), original.DeclaredBranch.DynamicProperties["SafeLeaf"]);
+            if (!existingParent)
+            {
+                Assert.NotSame(restrictedBranch.GetInstance(), original.DeclaredBranch);
+                Assert.NotSame(restrictedLeaf.GetInstance(), original.DeclaredBranch.DeclaredLeaf);
+            }
+
+            var safeResult = Assert.IsType<DynamicBranch>(original.DynamicProperties["SafeBranch"]);
+            Assert.Same(safeBranch.GetInstance(), safeResult);
+            Assert.Same(safeLeaf.GetInstance(), safeResult.DeclaredLeaf);
+            Assert.Equal("Safe", safeResult.DeclaredLeaf.Allowed);
+            if (multipleFilteredBranches)
+            {
+                var secondRestrictedResult = Assert.IsType<DynamicBranch>(original.DynamicProperties["SecondRestrictedBranch"]);
+                Assert.NotSame(secondRestrictedBranch.GetInstance(), secondRestrictedResult);
+                Assert.Null(secondRestrictedResult.DeclaredLeaf.Blocked);
+            }
+        }
+
+        [Fact]
+        public void ApplyNestedChanges_ClassifiesABoundedDeepChain()
+        {
+            const int depth = 32;
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var root = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var current = root;
+            var backingInstances = new List<DynamicOpenEntity>();
+            var safeDynamicInstances = new List<DynamicValue>();
+            for (int index = 0; index < depth; index++)
+            {
+                var safe = new Delta<DynamicValue>();
+                Assert.True(safe.TrySetPropertyValue("Allowed", "Safe"));
+                Assert.True(current.TrySetPropertyValue("Safe", safe));
+                safeDynamicInstances.Add(safe.GetInstance());
+                var next = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+                backingInstances.Add(next.GetInstance());
+                Assert.True(current.TrySetPropertyValue("Next", next));
+                current = next;
+            }
+
+            var leaf = new Delta<DynamicValue>();
+            Assert.True(leaf.TrySetPropertyValue("Allowed", "Allowed"));
+            Assert.True(leaf.TrySetPropertyValue("Blocked", "Blocked"));
+            leaf.UpdatableProperties.Remove("Blocked");
+            Assert.True(current.TrySetPropertyValue("Leaf", leaf));
+            var original = new DynamicOpenEntity();
+            root.Patch(original);
+
+            DynamicOpenEntity result = original;
+            for (int index = 0; index < depth; index++)
+            {
+                Assert.Same(safeDynamicInstances[index], result.DynamicProperties["Safe"]);
+                result = Assert.IsType<DynamicOpenEntity>(result.DynamicProperties["Next"]);
+                Assert.NotSame(backingInstances[index], result);
+            }
+
+            var leafResult = Assert.IsType<DynamicValue>(result.DynamicProperties["Leaf"]);
+            Assert.Equal("Allowed", leafResult.Allowed);
+            Assert.Null(leafResult.Blocked);
+
+            var existingRoot = new ClassificationNode();
+            var existingCurrent = existingRoot;
+            var classifiedRoot = new Delta<ClassificationNode>();
+            var classifiedCurrent = classifiedRoot;
+            var existingNodes = new List<ClassificationNode>();
+            var safeInstances = new List<ClassificationNode>();
+            for (int index = 0; index < depth; index++)
+            {
+                var next = new Delta<ClassificationNode>();
+                var safe = new Delta<ClassificationNode>();
+                Assert.True(safe.TrySetPropertyValue("Value", index.ToString()));
+                if (index == 0)
+                {
+                    safe.UpdatableProperties.Remove("Value");
+                }
+
+                Assert.True(classifiedCurrent.TrySetPropertyValue("Next", next));
+                Assert.True(classifiedCurrent.TrySetPropertyValue("Safe", safe));
+                var existingNext = new ClassificationNode();
+                existingCurrent.Next = existingNext;
+                existingNodes.Add(existingNext);
+                safeInstances.Add(safe.GetInstance());
+                existingCurrent = existingNext;
+                classifiedCurrent = next;
+            }
+
+            var classifiedLeaf = new Delta<DynamicValue>();
+            Assert.True(classifiedLeaf.TrySetPropertyValue("Allowed", "Allowed"));
+            Assert.True(classifiedLeaf.TrySetPropertyValue("Blocked", "Blocked"));
+            classifiedLeaf.UpdatableProperties.Remove("Blocked");
+            Assert.True(classifiedCurrent.TrySetPropertyValue("Leaf", classifiedLeaf));
+            classifiedRoot.Patch(existingRoot);
+
+            ClassificationNode classifiedResult = existingRoot;
+            for (int index = 0; index < depth; index++)
+            {
+                Assert.Same(existingNodes[index], classifiedResult.Next);
+                if (index == 0)
+                {
+                    Assert.NotSame(safeInstances[index], classifiedResult.Safe);
+                    Assert.Null(classifiedResult.Safe.Value);
+                }
+                else
+                {
+                    Assert.Same(safeInstances[index], classifiedResult.Safe);
+                }
+                classifiedResult = classifiedResult.Next;
+            }
+
+            Assert.Equal("Allowed", classifiedResult.Leaf.Allowed);
+            Assert.Null(classifiedResult.Leaf.Blocked);
+        }
+
+        [Theory]
+        [InlineData(false, true, "remove")]
+        [InlineData(true, true, "remove")]
+        [InlineData(false, false, "remove")]
+        [InlineData(true, false, "remove")]
+        [InlineData(false, true, "clear")]
+        [InlineData(true, true, "clear")]
+        [InlineData(false, false, "clear")]
+        [InlineData(true, false, "clear")]
+        [InlineData(false, true, "multiple")]
+        [InlineData(true, true, "multiple")]
+        [InlineData(false, true, "readd")]
+        [InlineData(true, true, "readd")]
+        [InlineData(false, true, "default")]
+        [InlineData(true, true, "default")]
+        public void ApplyNestedChanges_HonorsCurrentChildProperties(bool put, bool nullChild, string mode)
+        {
+            var original = new CustomerEntity { FirstName = "Original", Address = nullChild ? null : new AddressEntity { City = "Redmond", State = "OR", ZipCode = 1 } };
+            var delta = new Delta<CustomerEntity>();
+            var address = new Delta<AddressEntity>();
+            Assert.True(delta.TrySetPropertyValue("FirstName", "Updated"));
+            Assert.True(address.TrySetPropertyValue("City", "Sammamish"));
+            Assert.True(address.TrySetPropertyValue("State", "WA"));
+            Assert.True(address.TrySetPropertyValue("ZipCode", 98074));
+            Assert.True(delta.TrySetPropertyValue("Address", address));
+            if (mode == "clear")
+            {
+                address.UpdatableProperties.Clear();
+            }
+            else if (mode != "default")
+            {
+                address.UpdatableProperties.Remove("City");
+                if (mode == "multiple")
+                {
+                    address.UpdatableProperties.Remove("State");
+                }
+                else if (mode == "readd")
+                {
+                    address.UpdatableProperties.Add("City");
+                }
+            }
+
+            if (put)
+            {
+                delta.Put(original);
+            }
+            else
+            {
+                delta.Patch(original);
+            }
+
+            bool copyCity = mode == "default" || mode == "readd";
+            Assert.Equal("Updated", original.FirstName);
+            Assert.NotNull(original.Address);
+            Assert.Equal(copyCity ? "Sammamish" : nullChild ? null : "Redmond", original.Address.City);
+            Assert.Equal(mode == "clear" || mode == "multiple" ? nullChild ? null : "OR" : "WA", original.Address.State);
+            Assert.Equal(mode == "clear" ? nullChild ? 0 : 1 : 98074, original.Address.ZipCode);
+            Assert.Equal("Sammamish", address.GetInstance().City);
+            if (nullChild && copyCity)
+            {
+                Assert.Same(address.GetInstance(), original.Address);
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ApplyNestedChanges_PreservesValuesForReaddedNames(bool put)
+        {
+            var delta = new Delta<CustomerEntity>();
+            var address = new Delta<AddressEntity>();
+            address.TrySetPropertyValue("City", "Sammamish");
+            address.TrySetPropertyValue("State", null);
+            delta.TrySetPropertyValue("Address", address);
+            address.UpdatableProperties.Remove("City");
+            var first = new CustomerEntity();
+            var second = new CustomerEntity();
+
+            if (put)
+            {
+                delta.Put(first);
+            }
+            else
+            {
+                delta.Patch(first);
+            }
+
+            address.UpdatableProperties.Add("City");
+            if (put)
+            {
+                delta.Put(second);
+            }
+            else
+            {
+                delta.Patch(second);
+            }
+
+            Assert.Null(first.Address.City);
+            Assert.Null(first.Address.State);
+            Assert.Equal("Sammamish", second.Address.City);
+            Assert.Null(second.Address.State);
+            Assert.NotSame(first.Address, second.Address);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ApplyNestedChanges_ExaminesDescendantsBeforeReusingAnInstance(bool put)
+        {
+            var delta = new Delta<DeepCompanyEntity>();
+            var department = new Delta<DeepDepartmentEntity>();
+            var location = new Delta<DeepLocationEntity>();
+            location.TrySetPropertyValue("City", "Bellevue");
+            location.TrySetPropertyValue("Building", "Building 42");
+            department.TrySetPropertyValue("Location", location);
+            delta.TrySetPropertyValue("Department", department);
+            var first = new DeepCompanyEntity();
+            delta.Patch(first);
+            location.UpdatableProperties.Remove("Building");
+            var second = new DeepCompanyEntity();
+
+            if (put)
+            {
+                delta.Put(second);
+            }
+            else
+            {
+                delta.Patch(second);
+            }
+
+            Assert.Equal("Bellevue", second.Department.Location.City);
+            Assert.Null(second.Department.Location.Building);
+            Assert.Equal("Building 42", first.Department.Location.Building);
+            Assert.Equal("Building 42", location.GetInstance().Building);
+            Assert.NotSame(first.Department, second.Department);
+            Assert.NotSame(first.Department.Location, second.Department.Location);
+        }
+
+        [Fact]
+        public void ApplyNestedChanges_ExaminesDynamicDescendantsBeforeReusingAnInstance()
+        {
+            Type dynamicType = typeof(AddressWithDynamicContainer);
+            PropertyInfo dynamicDictionaryPropertyInfo = dynamicType.GetProperty("Dynamics");
+            var delta = new Delta<DynamicCompanyEntity>();
+            var address = new Delta<AddressWithDynamicContainer>(
+                dynamicType, null, dynamicDictionaryPropertyInfo);
+            var location = new Delta<DeepLocationEntity>();
+            location.TrySetPropertyValue("City", "Bellevue");
+            location.TrySetPropertyValue("Building", "Building 42");
+            address.TrySetPropertyValue("Location", location);
+            delta.TrySetPropertyValue("Address", address);
+            var first = new DynamicCompanyEntity();
+            delta.Patch(first);
+            location.UpdatableProperties.Remove("Building");
+            var second = new DynamicCompanyEntity();
+
+            delta.Patch(second);
+
+            var secondLocation = Assert.IsType<DeepLocationEntity>(second.Address.Dynamics["Location"]);
+            Assert.Equal("Bellevue", secondLocation.City);
+            Assert.Null(secondLocation.Building);
+            Assert.Equal("Building 42", ((DeepLocationEntity)first.Address.Dynamics["Location"]).Building);
+            Assert.Equal("Building 42", location.GetInstance().Building);
+            Assert.NotSame(first.Address, second.Address);
+            Assert.NotSame(first.Address.Dynamics["Location"], secondLocation);
+        }
+
+        [Theory]
+        [InlineData(false, "remove")]
+        [InlineData(true, "remove")]
+        [InlineData(false, "clear")]
+        [InlineData(true, "clear")]
+        [InlineData(false, "multiple")]
+        [InlineData(true, "multiple")]
+        [InlineData(false, "readd")]
+        [InlineData(true, "readd")]
+        [InlineData(false, "null")]
+        [InlineData(true, "null")]
+        [InlineData(false, "default")]
+        [InlineData(true, "default")]
+        public void ApplyDynamicChanges_HonorsCurrentChildProperties(bool put, string mode)
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var profile = new Delta<DynamicValue>();
+            Assert.True(profile.TrySetPropertyValue("Allowed", mode == "null" ? null : "Allowed"));
+            Assert.True(profile.TrySetPropertyValue("Blocked", "Blocked"));
+            Assert.True(profile.TrySetPropertyValue("Other", "Other"));
+            Assert.True(delta.TrySetPropertyValue("Profile", profile));
+            Assert.True(delta.TrySetPropertyValue("Neighbor", "Neighbor"));
+            if (mode == "clear")
+            {
+                profile.UpdatableProperties.Clear();
+            }
+            else if (mode != "default" && mode != "null")
+            {
+                profile.UpdatableProperties.Remove("Blocked");
+                if (mode == "multiple")
+                {
+                    profile.UpdatableProperties.Remove("Other");
+                }
+                else if (mode == "readd")
+                {
+                    profile.UpdatableProperties.Add("Blocked");
+                }
+            }
+
+            var original = new DynamicOpenEntity { DynamicProperties = new Dictionary<string, object> { { "Unrelated", "Retained" } } };
+            if (put)
+            {
+                delta.Put(original);
+            }
+            else
+            {
+                delta.Patch(original);
+            }
+
+            var result = Assert.IsType<DynamicValue>(original.DynamicProperties["Profile"]);
+            Assert.Equal(mode == "null" || mode == "clear" ? null : "Allowed", result.Allowed);
+            Assert.Equal(mode == "default" || mode == "readd" || mode == "null" ? "Blocked" : null, result.Blocked);
+            Assert.Equal(mode == "clear" || mode == "multiple" ? null : "Other", result.Other);
+            Assert.Equal("Neighbor", original.DynamicProperties["Neighbor"]);
+            Assert.Equal(!put, original.DynamicProperties.ContainsKey("Unrelated"));
+            Assert.Equal("Blocked", profile.GetInstance().Blocked);
+            if (mode == "default" || mode == "null" || mode == "readd")
+            {
+                Assert.Same(profile.GetInstance(), result);
+            }
+            else
+            {
+                Assert.NotSame(profile.GetInstance(), result);
+            }
+        }
+
+        [Theory]
+        [InlineData(false, false)]
+        [InlineData(true, false)]
+        [InlineData(false, true)]
+        [InlineData(true, true)]
+        public void ApplyNestedChanges_PreservesExistingDeclaredChildAfterClear(bool put, bool useBackingInstance)
+        {
+            var delta = new Delta<CustomerEntity>();
+            var child = new Delta<AddressEntity>();
+            Assert.True(child.TrySetPropertyValue("City", "Initial"));
+            Assert.True(child.TrySetPropertyValue("State", "Retained"));
+            Assert.True(delta.TrySetPropertyValue("Address", child));
+            delta.Patch(delta.GetInstance());
+            CustomerEntity target = useBackingInstance ? delta.GetInstance() : new CustomerEntity { Address = new AddressEntity { City = "Initial", State = "Retained" } };
+            AddressEntity existing = target.Address;
+            child.Clear();
+            Assert.True(child.TrySetPropertyValue("City", "Current"));
+
+            if (put)
+            {
+                delta.Put(target);
+            }
+            else
+            {
+                delta.Patch(target);
+            }
+
+            Assert.Same(existing, target.Address);
+            Assert.Equal("Current", target.Address.City);
+            Assert.Equal("Retained", target.Address.State);
+            Assert.NotSame(child.GetInstance(), target.Address);
+            Assert.Null(child.GetInstance().State);
+        }
+
+        [Fact]
+        public void ApplyDynamicChanges_ClassifiesDirectDeltaReplacementAfterNonDeltaValue()
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var root = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var parent = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var replacement = new Delta<DynamicValue>();
+            Assert.True(parent.TrySetPropertyValue("Profile", 42));
+            Assert.True(replacement.TrySetPropertyValue("Allowed", "Current"));
+            Assert.True(replacement.TrySetPropertyValue("Blocked", "Filtered"));
+            replacement.UpdatableProperties.Remove("Blocked");
+            parent.GetInstance().DynamicProperties["Profile"] = replacement;
+            Assert.True(root.TrySetPropertyValue("Parent", parent));
+            var original = new DynamicOpenEntity();
+
+            root.Patch(original);
+
+            var result = Assert.IsType<DynamicOpenEntity>(original.DynamicProperties["Parent"]);
+            var profile = Assert.IsType<DynamicValue>(result.DynamicProperties["Profile"]);
+            Assert.Equal("Current", profile.Allowed);
+            Assert.Null(profile.Blocked);
+            Assert.NotSame(parent.GetInstance(), result);
+            Assert.NotSame(replacement.GetInstance(), profile);
+        }
+
+        [Theory]
+        [InlineData(false, false, "no-clear")]
+        [InlineData(true, false, "no-clear")]
+        [InlineData(false, true, "no-clear")]
+        [InlineData(true, true, "no-clear")]
+        [InlineData(false, false, "empty")]
+        [InlineData(true, false, "empty")]
+        [InlineData(false, true, "empty")]
+        [InlineData(true, true, "empty")]
+        [InlineData(false, false, "single")]
+        [InlineData(true, false, "single")]
+        [InlineData(false, true, "single")]
+        [InlineData(true, true, "single")]
+        [InlineData(false, false, "multiple")]
+        [InlineData(true, false, "multiple")]
+        [InlineData(false, true, "multiple")]
+        [InlineData(true, true, "multiple")]
+        [InlineData(false, false, "repeated")]
+        [InlineData(true, false, "repeated")]
+        [InlineData(false, true, "repeated")]
+        [InlineData(true, true, "repeated")]
+        public void ApplyDynamicChanges_UsesCurrentChildAfterClear(bool put, bool twoChildren, string mode)
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var first = new Delta<DynamicValue>();
+            Assert.True(first.TrySetPropertyValue("Allowed", "FirstInitial"));
+            Assert.True(first.TrySetPropertyValue("Blocked", "FirstBlocked"));
+            Assert.True(delta.TrySetPropertyValue("First", first));
+            Delta<DynamicValue> second = null;
+            if (twoChildren)
+            {
+                second = new Delta<DynamicValue>();
+                Assert.True(second.TrySetPropertyValue("Allowed", "SecondInitial"));
+                Assert.True(second.TrySetPropertyValue("Blocked", "SecondBlocked"));
+                Assert.True(delta.TrySetPropertyValue("Second", second));
+            }
+
+            Assert.True(delta.TrySetPropertyValue("Neighbor", "Updated"));
+            if (put)
+            {
+                delta.Put(delta.GetInstance());
+            }
+            else
+            {
+                delta.Patch(delta.GetInstance());
+            }
+
+            DynamicValue firstBeforeClear = first.GetInstance();
+            DynamicValue secondBeforeClear = twoChildren ? second.GetInstance() : null;
+            if (mode == "no-clear")
+            {
+                Assert.True(first.TrySetPropertyValue("Allowed", "FirstCurrent"));
+                if (twoChildren)
+                {
+                    Assert.True(second.TrySetPropertyValue("Allowed", "SecondCurrent"));
+                }
+            }
+            else
+            {
+                first.Clear();
+                if (twoChildren)
+                {
+                    second.Clear();
+                }
+
+                if (mode != "empty")
+                {
+                    Assert.True(first.TrySetPropertyValue("Allowed", mode == "repeated" ? "FirstObsolete" : "FirstCurrent"));
+                    if (twoChildren)
+                    {
+                        Assert.True(second.TrySetPropertyValue("Allowed", mode == "repeated" ? "SecondObsolete" : "SecondCurrent"));
+                    }
+                }
+
+                if (mode == "multiple")
+                {
+                    Assert.True(first.TrySetPropertyValue("Other", "FirstOther"));
+                    if (twoChildren)
+                    {
+                        Assert.True(second.TrySetPropertyValue("Other", "SecondOther"));
+                    }
+                }
+                else if (mode == "repeated")
+                {
+                    first.Clear();
+                    Assert.True(first.TrySetPropertyValue("Allowed", "FirstCurrent"));
+                    Assert.True(first.TrySetPropertyValue("Other", "FirstOther"));
+                    if (twoChildren)
+                    {
+                        second.Clear();
+                        Assert.True(second.TrySetPropertyValue("Allowed", "SecondCurrent"));
+                        Assert.True(second.TrySetPropertyValue("Other", "SecondOther"));
+                    }
+                }
+            }
+
+            var firstTarget = new DynamicOpenEntity { DynamicProperties = new Dictionary<string, object> { { "ExistingNeighbor", "Retained" } } };
+            if (put)
+            {
+                delta.Put(firstTarget);
+            }
+            else
+            {
+                delta.Patch(firstTarget);
+            }
+
+            var secondTarget = new DynamicOpenEntity { DynamicProperties = new Dictionary<string, object> { { "ExistingNeighbor", "Retained" } } };
+            if (put)
+            {
+                delta.Put(secondTarget);
+            }
+            else
+            {
+                delta.Patch(secondTarget);
+            }
+
+            DynamicValue firstResult = Assert.IsType<DynamicValue>(firstTarget.DynamicProperties["First"]);
+            DynamicValue repeatedFirstResult = Assert.IsType<DynamicValue>(secondTarget.DynamicProperties["First"]);
+            Assert.Equal(mode == "empty" ? null : "FirstCurrent", firstResult.Allowed);
+            Assert.Equal(mode == "no-clear" ? "FirstBlocked" : null, firstResult.Blocked);
+            Assert.Equal(mode == "multiple" || mode == "repeated" ? "FirstOther" : null, firstResult.Other);
+            Assert.Same(first.GetInstance(), firstResult);
+            Assert.Same(firstResult, repeatedFirstResult);
+            Assert.Equal(mode == "no-clear" ? "FirstCurrent" : "FirstInitial", firstBeforeClear.Allowed);
+            Assert.Equal("Updated", firstTarget.DynamicProperties["Neighbor"]);
+            Assert.Equal("Updated", secondTarget.DynamicProperties["Neighbor"]);
+            Assert.Equal(!put, firstTarget.DynamicProperties.ContainsKey("ExistingNeighbor"));
+            Assert.Equal(!put, secondTarget.DynamicProperties.ContainsKey("ExistingNeighbor"));
+            if (mode == "no-clear")
+            {
+                Assert.Same(firstBeforeClear, firstResult);
+            }
+            else
+            {
+                Assert.NotSame(firstBeforeClear, firstResult);
+            }
+
+            if (twoChildren)
+            {
+                DynamicValue secondResult = Assert.IsType<DynamicValue>(firstTarget.DynamicProperties["Second"]);
+                DynamicValue repeatedSecondResult = Assert.IsType<DynamicValue>(secondTarget.DynamicProperties["Second"]);
+                Assert.Equal(mode == "empty" ? null : "SecondCurrent", secondResult.Allowed);
+                Assert.Equal(mode == "no-clear" ? "SecondBlocked" : null, secondResult.Blocked);
+                Assert.Equal(mode == "multiple" || mode == "repeated" ? "SecondOther" : null, secondResult.Other);
+                Assert.Same(second.GetInstance(), secondResult);
+                Assert.Same(secondResult, repeatedSecondResult);
+                Assert.Equal(mode == "no-clear" ? "SecondCurrent" : "SecondInitial", secondBeforeClear.Allowed);
+                if (mode == "no-clear")
+                {
+                    Assert.Same(secondBeforeClear, secondResult);
+                }
+                else
+                {
+                    Assert.NotSame(secondBeforeClear, secondResult);
+                }
+            }
+            else
+            {
+                Assert.False(firstTarget.DynamicProperties.ContainsKey("Second"));
+                Assert.False(secondTarget.DynamicProperties.ContainsKey("Second"));
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ApplyDynamicChanges_RemovesNullValuesAndPreservesScalarValues(bool put)
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            Assert.True(delta.TrySetPropertyValue("Profile", null));
+            Assert.True(delta.TrySetPropertyValue("Neighbor", "Updated"));
+            var original = new DynamicOpenEntity
+            {
+                DynamicProperties = new Dictionary<string, object>
+                {
+                    { "Profile", new DynamicValue { Allowed = "Existing" } },
+                    { "Neighbor", "Original" },
+                    { "Unrelated", "Retained" }
+                }
+            };
+
+            if (put)
+            {
+                delta.Put(original);
+            }
+            else
+            {
+                delta.Patch(original);
+            }
+
+            Assert.False(original.DynamicProperties.ContainsKey("Profile"));
+            Assert.Equal("Updated", original.DynamicProperties["Neighbor"]);
+            Assert.Equal(!put, original.DynamicProperties.ContainsKey("Unrelated"));
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ApplyDynamicChanges_ExaminesMixedDescendantsBeforeReusingInstances(bool put)
+        {
+            PropertyInfo rootDynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            PropertyInfo branchDynamicProperties = typeof(DynamicBranch).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, rootDynamicProperties);
+            var declaredBranch = new Delta<DynamicBranch>(typeof(DynamicBranch), null, branchDynamicProperties);
+            var dynamicLeaf = new Delta<DynamicValue>();
+            Assert.True(dynamicLeaf.TrySetPropertyValue("Allowed", "Allowed"));
+            Assert.True(dynamicLeaf.TrySetPropertyValue("Blocked", "Blocked"));
+            Assert.True(declaredBranch.TrySetPropertyValue("DynamicLeaf", dynamicLeaf));
+            Assert.True(delta.TrySetPropertyValue("DeclaredBranch", declaredBranch));
+            var dynamicBranch = new Delta<DynamicBranch>(typeof(DynamicBranch), null, branchDynamicProperties);
+            var declaredLeaf = new Delta<DynamicValue>();
+            Assert.True(declaredLeaf.TrySetPropertyValue("Allowed", "Allowed"));
+            Assert.True(declaredLeaf.TrySetPropertyValue("Blocked", "Blocked"));
+            Assert.True(dynamicBranch.TrySetPropertyValue("DeclaredLeaf", declaredLeaf));
+            Assert.True(delta.TrySetPropertyValue("DynamicBranch", dynamicBranch));
+            var first = new DynamicOpenEntity();
+            delta.Patch(first);
+            dynamicLeaf.UpdatableProperties.Remove("Blocked");
+            declaredLeaf.UpdatableProperties.Remove("Blocked");
+            var second = new DynamicOpenEntity();
+
+            if (put)
+            {
+                delta.Put(second);
+            }
+            else
+            {
+                delta.Patch(second);
+            }
+
+            var firstDynamicLeaf = Assert.IsType<DynamicValue>(first.DeclaredBranch.DynamicProperties["DynamicLeaf"]);
+            var secondDynamicLeaf = Assert.IsType<DynamicValue>(second.DeclaredBranch.DynamicProperties["DynamicLeaf"]);
+            var firstDynamicBranch = Assert.IsType<DynamicBranch>(first.DynamicProperties["DynamicBranch"]);
+            var secondDynamicBranch = Assert.IsType<DynamicBranch>(second.DynamicProperties["DynamicBranch"]);
+            Assert.Equal("Blocked", firstDynamicLeaf.Blocked);
+            Assert.Null(secondDynamicLeaf.Blocked);
+            Assert.Equal("Allowed", secondDynamicLeaf.Allowed);
+            Assert.Equal("Blocked", firstDynamicBranch.DeclaredLeaf.Blocked);
+            Assert.Null(secondDynamicBranch.DeclaredLeaf.Blocked);
+            Assert.Equal("Allowed", secondDynamicBranch.DeclaredLeaf.Allowed);
+            Assert.NotSame(first.DeclaredBranch, second.DeclaredBranch);
+            Assert.NotSame(firstDynamicLeaf, secondDynamicLeaf);
+            Assert.NotSame(firstDynamicBranch, secondDynamicBranch);
+            Assert.NotSame(firstDynamicBranch.DeclaredLeaf, secondDynamicBranch.DeclaredLeaf);
+        }
+
+        [Fact]
+        public void ApplyDynamicChanges_HonorsDeepSelectionsAfterUnrestrictedReuse()
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var levelOne = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var levelTwo = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var leaf = new Delta<DynamicValue>();
+            Assert.True(leaf.TrySetPropertyValue("Allowed", "Allowed"));
+            Assert.True(leaf.TrySetPropertyValue("Blocked", "Blocked"));
+            Assert.True(leaf.TrySetPropertyValue("Other", "Other"));
+            Assert.True(levelTwo.TrySetPropertyValue("Leaf", leaf));
+            Assert.True(levelOne.TrySetPropertyValue("LevelTwo", levelTwo));
+            Assert.True(delta.TrySetPropertyValue("LevelOne", levelOne));
+            var first = new DynamicOpenEntity();
+
+            delta.Patch(first);
+
+            var firstLevelOne = Assert.IsType<DynamicOpenEntity>(first.DynamicProperties["LevelOne"]);
+            var firstLevelTwo = Assert.IsType<DynamicOpenEntity>(firstLevelOne.DynamicProperties["LevelTwo"]);
+            var firstLeaf = Assert.IsType<DynamicValue>(firstLevelTwo.DynamicProperties["Leaf"]);
+            Assert.Same(levelOne.GetInstance(), firstLevelOne);
+            Assert.Same(levelTwo.GetInstance(), firstLevelTwo);
+            Assert.Same(leaf.GetInstance(), firstLeaf);
+            leaf.UpdatableProperties.Remove("Blocked");
+            var second = new DynamicOpenEntity();
+
+            delta.Patch(second);
+
+            var secondLevelOne = Assert.IsType<DynamicOpenEntity>(second.DynamicProperties["LevelOne"]);
+            var secondLevelTwo = Assert.IsType<DynamicOpenEntity>(secondLevelOne.DynamicProperties["LevelTwo"]);
+            var secondLeaf = Assert.IsType<DynamicValue>(secondLevelTwo.DynamicProperties["Leaf"]);
+            Assert.Equal("Allowed", secondLeaf.Allowed);
+            Assert.Null(secondLeaf.Blocked);
+            Assert.Equal("Other", secondLeaf.Other);
+            Assert.Equal("Blocked", firstLeaf.Blocked);
+            Assert.Equal("Blocked", leaf.GetInstance().Blocked);
+            Assert.NotSame(firstLevelOne, secondLevelOne);
+            Assert.NotSame(firstLevelTwo, secondLevelTwo);
+            Assert.NotSame(firstLeaf, secondLeaf);
+            leaf.UpdatableProperties.Add("Blocked");
+            var third = new DynamicOpenEntity();
+
+            delta.Patch(third);
+
+            var thirdLevelOne = Assert.IsType<DynamicOpenEntity>(third.DynamicProperties["LevelOne"]);
+            var thirdLevelTwo = Assert.IsType<DynamicOpenEntity>(thirdLevelOne.DynamicProperties["LevelTwo"]);
+            var thirdLeaf = Assert.IsType<DynamicValue>(thirdLevelTwo.DynamicProperties["Leaf"]);
+            Assert.Same(firstLevelOne, thirdLevelOne);
+            Assert.Same(firstLevelTwo, thirdLevelTwo);
+            Assert.Same(firstLeaf, thirdLeaf);
+            Assert.Equal("Allowed", thirdLeaf.Allowed);
+            Assert.Equal("Blocked", thirdLeaf.Blocked);
+            Assert.Equal("Other", thirdLeaf.Other);
+            Assert.Equal("Blocked", leaf.GetInstance().Blocked);
+        }
+
+        [Fact]
+        public void ApplyDynamicChanges_ReplacingTrackedDeltaDoesNotRestoreItsValue()
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var profile = new Delta<DynamicValue>();
+            Assert.True(profile.TrySetPropertyValue("Allowed", "Obsolete"));
+            Assert.True(delta.TrySetPropertyValue("Profile", profile));
+            var trackedTarget = new DynamicOpenEntity();
+
+            delta.Patch(trackedTarget);
+
+            Assert.Same(profile.GetInstance(), trackedTarget.DynamicProperties["Profile"]);
+            Assert.True(delta.TrySetPropertyValue("Profile", "Replacement"));
+            var scalarTarget = new DynamicOpenEntity();
+
+            delta.Patch(scalarTarget);
+
+            Assert.Equal("Replacement", scalarTarget.DynamicProperties["Profile"]);
+            Assert.True(delta.TrySetPropertyValue("Profile", null));
+            var nullTarget = new DynamicOpenEntity { DynamicProperties = new Dictionary<string, object> { { "Profile", "Existing" } } };
+
+            delta.Patch(nullTarget);
+
+            Assert.False(nullTarget.DynamicProperties.ContainsKey("Profile"));
+            Assert.Equal("Obsolete", profile.GetInstance().Allowed);
+        }
+
+        [Fact]
+        public void ClearDynamicChanges_DoesNotRestorePreviouslyTrackedDelta()
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var profile = new Delta<DynamicValue>();
+            Assert.True(profile.TrySetPropertyValue("Allowed", "Obsolete"));
+            Assert.True(delta.TrySetPropertyValue("Profile", profile));
+            var trackedTarget = new DynamicOpenEntity();
+
+            delta.Patch(trackedTarget);
+            Assert.Same(profile.GetInstance(), trackedTarget.DynamicProperties["Profile"]);
+            delta.Clear();
+            Assert.True(delta.TrySetPropertyValue("Profile", "Replacement"));
+            var target = new DynamicOpenEntity();
+            delta.Patch(target);
+
+            Assert.Equal("Replacement", target.DynamicProperties["Profile"]);
+            Assert.Equal("Obsolete", profile.GetInstance().Allowed);
+        }
+
+        [Fact]
+        public void PatchDynamicChanges_WithNoValuesPreservesTheTargetDictionary()
+        {
+            PropertyInfo dynamicProperties = typeof(DynamicOpenEntity).GetProperty("DynamicProperties");
+            var delta = new Delta<DynamicOpenEntity>(typeof(DynamicOpenEntity), null, dynamicProperties);
+            var original = new DynamicOpenEntity { DynamicProperties = new Dictionary<string, object> { { "Unrelated", "Retained" } } };
+
+            delta.Patch(original);
+
+            Assert.Equal("Retained", original.DynamicProperties["Unrelated"]);
+        }
+
+        [Fact]
+        public void ApplyNestedChanges_PreservesTheDerivedChildType()
+        {
+            var delta = new Delta<CustomerEntity>();
+            var address = new Delta<AddressEntity>(typeof(DerivedAddressEntity));
+            address.TrySetPropertyValue("City", "Sammamish");
+            address.TrySetPropertyValue("Region", "Northwest");
+            address.UpdatableProperties.Remove("City");
+            delta.TrySetPropertyValue("Address", address);
+            var original = new CustomerEntity();
+
+            delta.Patch(original);
+
+            var result = Assert.IsType<DerivedAddressEntity>(original.Address);
+            Assert.Null(result.City);
+            Assert.Equal("Northwest", result.Region);
+        }
 
         [Fact]
         public void Ctor_ThrowsArgumentNull_StructuralType()
@@ -1435,6 +2713,18 @@ namespace Microsoft.AspNet.OData.Test
             }
         }
 
+        public class AnnotatedParent
+        {
+            public AnnotatedAddress Address { get; set; }
+        }
+
+        public class AnnotatedAddress
+        {
+            public string City { get; set; }
+            public string State { get; set; }
+            public IODataInstanceAnnotationContainer InstanceAnnotations { get; set; }
+        }
+
         public class CustomerEntity
         {
             public int ID { get; set; }
@@ -1495,6 +2785,223 @@ namespace Microsoft.AspNet.OData.Test
 
                 return hash;
 #endif
+            }
+        }
+
+        public class DerivedAddressEntity : AddressEntity
+        {
+            public string Region { get; set; }
+        }
+
+        public class DeepCompanyEntity
+        {
+            public int ID { get; set; }
+            public DeepDepartmentEntity Department { get; set; }
+        }
+
+        public class DeepDepartmentEntity
+        {
+            public int ID { get; set; }
+            public DeepLocationEntity Location { get; set; }
+        }
+
+        public class DeepLocationEntity
+        {
+            public int ID { get; set; }
+            public string City { get; set; }
+            public string Building { get; set; }
+        }
+
+        public class DynamicCompanyEntity
+        {
+            public int ID { get; set; }
+            public AddressWithDynamicContainer Address { get; set; }
+        }
+
+        public class DynamicOpenEntity
+        {
+            public int ID { get; set; }
+            public DynamicBranch DeclaredBranch { get; set; }
+            public IDictionary<string, object> DynamicProperties { get; set; }
+        }
+
+        public class DynamicBranch
+        {
+            public DynamicValue DeclaredLeaf { get; set; }
+            public IDictionary<string, object> DynamicProperties { get; set; }
+        }
+
+        public class DynamicValue
+        {
+            public string Allowed { get; set; }
+            public string Blocked { get; set; }
+            public string Other { get; set; }
+        }
+
+        public class ClassificationNode
+        {
+            public string Value { get; set; }
+            public ClassificationNode Next { get; set; }
+            public ClassificationNode Safe { get; set; }
+            public DynamicValue Leaf { get; set; }
+        }
+
+        public class EqualDelta<T> : Delta<T> where T : class
+        {
+            public EqualDelta(Type structuralType, IEnumerable<string> updatableProperties, PropertyInfo dynamicDictionaryPropertyInfo)
+                : base(structuralType, updatableProperties, dynamicDictionaryPropertyInfo)
+            {
+            }
+
+            public override bool Equals(object obj)
+            {
+                return obj is TypedDelta;
+            }
+
+            public override int GetHashCode()
+            {
+                return 1;
+            }
+        }
+
+        public class CustomCopyDelta : Delta<DynamicValue>
+        {
+            public new DynamicValue CopyChangedValues(DynamicValue original)
+            {
+                original.Allowed = "Custom";
+                return original;
+            }
+        }
+
+        public class CompatibleDelta : IDelta
+        {
+            private DynamicValue _instance = new DynamicValue();
+            private HashSet<string> _changedProperties = new HashSet<string>();
+
+            public DynamicValue GetInstance()
+            {
+                return _instance;
+            }
+
+            public DynamicValue CopyChangedValues(DynamicValue original)
+            {
+                foreach (string propertyName in _changedProperties)
+                {
+                    typeof(DynamicValue).GetProperty(propertyName).SetValue(original, typeof(DynamicValue).GetProperty(propertyName).GetValue(_instance));
+                }
+
+                return original;
+            }
+
+            public IEnumerable<string> GetChangedPropertyNames()
+            {
+                return _changedProperties;
+            }
+
+            public IEnumerable<string> GetUnchangedPropertyNames()
+            {
+                return typeof(DynamicValue).GetProperties().Select(property => property.Name).Except(_changedProperties);
+            }
+
+            public bool TrySetPropertyValue(string name, object value)
+            {
+                PropertyInfo property = typeof(DynamicValue).GetProperty(name);
+                if (property == null)
+                {
+                    return false;
+                }
+
+                property.SetValue(_instance, value);
+                _changedProperties.Add(name);
+                return true;
+            }
+
+            public bool TryGetPropertyValue(string name, out object value)
+            {
+                PropertyInfo property = typeof(DynamicValue).GetProperty(name);
+                value = property == null ? null : property.GetValue(_instance);
+                return property != null;
+            }
+
+            public bool TryGetPropertyType(string name, out Type type)
+            {
+                PropertyInfo property = typeof(DynamicValue).GetProperty(name);
+                type = property == null ? null : property.PropertyType;
+                return property != null;
+            }
+
+            public void Clear()
+            {
+                _instance = new DynamicValue();
+                _changedProperties = new HashSet<string>();
+            }
+        }
+
+        public class CompatibleTypedDelta : TypedDelta
+        {
+            private DynamicValue _instance = new DynamicValue();
+            private HashSet<string> _changedProperties = new HashSet<string>();
+
+            public override Type StructuredType => typeof(DynamicValue);
+
+            public override Type ExpectedClrType => typeof(DynamicValue);
+
+            public DynamicValue GetInstance()
+            {
+                return _instance;
+            }
+
+            public DynamicValue CopyChangedValues(DynamicValue original)
+            {
+                foreach (string propertyName in _changedProperties)
+                {
+                    typeof(DynamicValue).GetProperty(propertyName).SetValue(original, typeof(DynamicValue).GetProperty(propertyName).GetValue(_instance));
+                }
+
+                return original;
+            }
+
+            public override IEnumerable<string> GetChangedPropertyNames()
+            {
+                return _changedProperties;
+            }
+
+            public override IEnumerable<string> GetUnchangedPropertyNames()
+            {
+                return typeof(DynamicValue).GetProperties().Select(property => property.Name).Except(_changedProperties);
+            }
+
+            public override bool TrySetPropertyValue(string name, object value)
+            {
+                PropertyInfo property = typeof(DynamicValue).GetProperty(name);
+                if (property == null)
+                {
+                    return false;
+                }
+
+                property.SetValue(_instance, value);
+                _changedProperties.Add(name);
+                return true;
+            }
+
+            public override bool TryGetPropertyValue(string name, out object value)
+            {
+                PropertyInfo property = typeof(DynamicValue).GetProperty(name);
+                value = property == null ? null : property.GetValue(_instance);
+                return property != null;
+            }
+
+            public override bool TryGetPropertyType(string name, out Type type)
+            {
+                PropertyInfo property = typeof(DynamicValue).GetProperty(name);
+                type = property == null ? null : property.PropertyType;
+                return property != null;
+            }
+
+            public override void Clear()
+            {
+                _instance = new DynamicValue();
+                _changedProperties = new HashSet<string>();
             }
         }
 

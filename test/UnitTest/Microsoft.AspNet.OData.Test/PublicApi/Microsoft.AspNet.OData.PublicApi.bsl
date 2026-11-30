@@ -228,6 +228,10 @@ public abstract class Microsoft.AspNet.OData.TypedDelta : Delta, IDynamicMetaObj
 
 	System.Type ExpectedClrType  { public abstract get; }
 	System.Type StructuredType  { public abstract get; }
+
+	internal virtual bool CollectNonReusableDeltas (System.Collections.Generic.HashSet`1[[Microsoft.AspNet.OData.TypedDelta]]& nonReusableDeltas)
+	internal virtual bool IsCurrentInstance (object instance)
+	internal virtual bool TryCopyChangedValues (object original, TypedDelta classificationRoot, System.Nullable`1[[System.Boolean]]& nestedInstancesClassified, System.Collections.Generic.HashSet`1[[Microsoft.AspNet.OData.TypedDelta]]& nonReusableDeltas, out System.Object& result)
 }
 
 [
@@ -345,15 +349,18 @@ public class Microsoft.AspNet.OData.Delta`1 : TypedDelta, IDynamicMetaObjectProv
 	System.Collections.Generic.IList`1[[System.String]] UpdatableProperties  { public get; }
 
 	public virtual void Clear ()
+	internal virtual bool CollectNonReusableDeltas (System.Collections.Generic.HashSet`1[[Microsoft.AspNet.OData.TypedDelta]]& nonReusableDeltas)
 	public TStructuralType CopyChangedValues (TStructuralType original)
 	public void CopyUnchangedValues (TStructuralType original)
 	public virtual System.Collections.Generic.IEnumerable`1[[System.String]] GetChangedPropertyNames ()
 	public TStructuralType GetInstance ()
 	public virtual System.Collections.Generic.IEnumerable`1[[System.String]] GetUnchangedPropertyNames ()
+	internal virtual bool IsCurrentInstance (object instance)
 	public TStructuralType Patch (TStructuralType original)
 	public void Patch (TStructuralType original, IODataAPIHandler apiHandler)
 	public void Patch (TStructuralType original, IODataAPIHandler apiHandler, ODataAPIHandlerFactory apiHandlerFactory)
 	public void Put (TStructuralType original)
+	internal virtual bool TryCopyChangedValues (object original, TypedDelta classificationRoot, System.Nullable`1[[System.Boolean]]& nestedInstancesClassified, System.Collections.Generic.HashSet`1[[Microsoft.AspNet.OData.TypedDelta]]& nonReusableDeltas, out System.Object& result)
 	public bool TryGetNestedPropertyValue (string name, out System.Object& value)
 	public virtual bool TryGetPropertyType (string name, out System.Type& type)
 	public virtual bool TryGetPropertyValue (string name, out System.Object& value)

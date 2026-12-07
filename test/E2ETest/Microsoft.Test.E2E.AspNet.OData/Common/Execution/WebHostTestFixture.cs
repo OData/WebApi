@@ -124,11 +124,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.Common.Execution
                         {
                             if (_selfHostServer == null)
                             {
-#if NETCORE
                                 string serverName = "localhost";
-#else
-                                string serverName = Environment.MachineName;
-#endif
                                 // setup base address
                                 _port = PortArranger.Reserve();
                                 this.BaseAddress = string.Format(NormalBaseAddressTemplate, serverName, _port.ToString());

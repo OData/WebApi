@@ -25,7 +25,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.Common.Execution
             // Initialize the fixture and get the client and base address.
             fixture.Initialize(this.UpdateConfiguration);
             this.BaseAddress = fixture.BaseAddress;
-            this.Client = new HttpClient();
+            this.Client = new HttpClient(new HttpClientHandler { UseProxy = false });
         }
 
         /// <summary>

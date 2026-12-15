@@ -138,6 +138,7 @@ extends:
             testAssemblyVer2: '**\bin\**\E2ETest\**\Microsoft.Test.E2E.AspNet.OData.dll'
             testFiltercriteria: (DisplayName!=Microsoft.Test.E2E.AspNet.OData.ODataPathHandler.UnicodeRouteTests_Todoü.CRUDEntitySetShouldWork)
             diagnosticsEnabled: True
+            otherConsoleOptions: '/Logger:"console;verbosity=minimal"'
         - task: DotNetCoreCLI@2
           displayName: Core E2E Tests (Microsoft.Test.E2E.AspNetCore.OData.csproj)
           inputs:
@@ -152,3 +153,9 @@ extends:
             projects: $(Build.SourcesDirectory)\test\E2ETest\Microsoft.Test.E2E.AspNet.OData\Build.AspNetCore3x\Microsoft.Test.E2E.AspNetCore3x.OData.csproj
             arguments: --configuration $(BuildConfiguration) --no-build --filter FullyQualifiedName!=Microsoft.Test.E2E.AspNet.OData.QueryComposition.SelectExpandEFTests.QueryForLongSelectList
             publishTestResults: true
+        - task: PowerShell@2
+          displayName: Summarize E2E test timings
+          condition: succeededOrFailed()
+          inputs:
+            filePath: '$(Build.SourcesDirectory)\tools\ShowSlowTests.ps1'
+            arguments: '-ResultsDirectory "$(Agent.TempDirectory)"'

@@ -149,8 +149,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.QueryComposition
         public async Task OptionsOnHttpResponseMessageShouldWork()
         {
             var response = await this.Client.GetAsync(this.BaseAddress + "/api/ODataQueryOptions/OptionsOnHttpResponseMessage?$filter=ID ge 50");
-            var actual = await response.Content.ReadAsStringAsync();
-            Console.WriteLine(actual);
+            await response.Content.ReadAsStringAsync();
         }
 
 #if !NETCORE // TODO #939: Enable these tests for AspNetCore

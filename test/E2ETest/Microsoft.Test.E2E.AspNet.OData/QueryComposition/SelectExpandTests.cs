@@ -423,7 +423,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.QueryComposition
             Assert.NotNull(response.Content);
             JObject result = JObject.Parse(await response.Content.ReadAsStringAsync());
             Assert.NotNull(result);
-            Console.WriteLine(result);
             JsonAssert.ArrayLength(10, "value", result);
             JArray customers = (JArray)result["value"];
             Assert.True(customers.OfType<JObject>().All(x => x.Properties().Count() == SelectCustomerPropertyCount));

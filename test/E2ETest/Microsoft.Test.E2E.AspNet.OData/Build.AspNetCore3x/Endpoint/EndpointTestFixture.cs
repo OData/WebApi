@@ -14,6 +14,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Microsoft.Test.E2E.AspNet.OData.Common.Execution;
 
 namespace Microsoft.Test.E2E.AspNet.OData.Endpoint
@@ -100,6 +101,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.Endpoint
             this.BaseAddress = string.Format(NormalBaseAddressTemplate, serverName, port.ToString());
 
             _selfHostServer = Host.CreateDefaultBuilder()
+                .ConfigureLogging(logging => logging.SetMinimumLevel(LogLevel.Warning))
                 .ConfigureWebHostDefaults(webBuilder => webBuilder
                     .UseKestrel(options => options.Listen(IPAddress.Loopback, port))
                     .ConfigureServices(services =>

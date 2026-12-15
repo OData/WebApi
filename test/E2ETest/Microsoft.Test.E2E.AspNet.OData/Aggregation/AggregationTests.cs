@@ -264,7 +264,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
             // Assert
 
             var result = await response.Content.ReadAsObject<JObject>();
-            System.Console.WriteLine(result);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var results = result["value"] as JArray;
             Assert.Equal(2, results.Count);
@@ -673,7 +672,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
             // Assert
 
             var result = await response.Content.ReadAsObject<JObject>();
-            System.Console.WriteLine(result);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
             var results = result["value"] as JArray;
             Assert.Single(results);
@@ -700,7 +698,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
 
             // Assert
             var result = await response.Content.ReadAsObject<JObject>();
-            System.Console.WriteLine(result);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
             var results = result["value"] as JArray;
@@ -733,7 +730,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
 
             // Assert
             var result = await response.Content.ReadAsObject<JObject>();
-            System.Console.WriteLine(result);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
             var results = result["value"] as JArray;
@@ -763,7 +759,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
 
             // Assert
             var result = await response.Content.ReadAsObject<JObject>();
-            System.Console.WriteLine(result);
             Assert.Equal(HttpStatusCode.OK, response.StatusCode);
 
             var results = result["value"] as JArray;

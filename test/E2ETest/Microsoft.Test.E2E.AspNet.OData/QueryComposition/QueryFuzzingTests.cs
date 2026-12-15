@@ -6,7 +6,6 @@
 //------------------------------------------------------------------------------
 
 using System;
-using System.Diagnostics;
 using System.Net.Http;
 using System.Reflection;
 using System.Threading.Tasks;
@@ -75,11 +74,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.QueryComposition
         [MemberData(nameof(FuzzingQueries))]
         public async Task TestFuzzingQueries(string filter)
         {
-            Stopwatch sw = new Stopwatch();
-            sw.Start();
             var response = await this.Client.GetAsync(this.BaseAddress + "/api/Fuzzing?$top=1&" + filter);
-            sw.Stop();
-            Console.WriteLine("Time cost: " + sw.ElapsedMilliseconds);
 
             if (response.IsSuccessStatusCode)
             {

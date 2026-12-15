@@ -175,8 +175,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.QueryComposition
             HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, this.BaseAddress + "/api/FilterTests/GetProducts?$top=1&callback=test");
             request.Headers.Accept.ParseAdd("text/javascript");
             var response = await this.Client.SendAsync(request);
-            var payload = await response.Content.ReadAsStringAsync();
-            Console.WriteLine(payload);
+            await response.Content.ReadAsStringAsync();
         }
     }
 }

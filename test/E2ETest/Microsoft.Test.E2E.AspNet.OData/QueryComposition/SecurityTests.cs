@@ -86,7 +86,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.QueryComposition
         [MemberData(nameof(DoSAttackData))]
         public async Task TestDosAttack(string filter)
         {
-            Console.WriteLine(filter);
             var response = await this.Client.GetAsync(this.BaseAddress + "/api/FilterTests/GetProducts?" + filter);
             var result = await response.Content.ReadAsStringAsync();
         }

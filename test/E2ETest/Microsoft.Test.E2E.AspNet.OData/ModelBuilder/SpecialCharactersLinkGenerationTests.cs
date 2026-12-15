@@ -151,7 +151,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.ModelBuilder
                 {
                     Uri selfLink;
                     Assert.True(context.TryGetUri(todo, out selfLink));
-                    Console.WriteLine(selfLink);
 
                     var result = await context.ExecuteAsync<SpecialCharactersLinkGenerationTestsModel>(selfLink, "GET", true);
                     var fetchedTodo = result.FirstOrDefault();

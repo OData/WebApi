@@ -83,8 +83,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Endpoint
         /// </summary>
         private void Initialize()
         {
-            SecurityHelper.AddIpListen();
-
             // Be noted:
             // We use the convention as follows
             // 1) if you want to configure the service, add "protected static void UpdateConfigureServices(IServiceCollection)" method into your test class.
@@ -95,7 +93,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.Endpoint
             // Owing that this is used in Test only, I assume every developer can following the convention.
             // So I skip the method parameter checking.
 
-            string serverName = "localhost";
+            string serverName = IPAddress.Loopback.ToString();
 
             // setup base address
             int port = PortArranger.Reserve();

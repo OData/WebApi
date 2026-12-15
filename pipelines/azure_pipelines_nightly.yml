@@ -1,4 +1,5 @@
 trigger: none
+pr: none
 
 variables:
 - name: BuildParameters.ArtifactName
@@ -22,6 +23,12 @@ schedules:
   branches:
     include:
     - master
+- cron: "0 3 * * Sun"
+  displayName: Weekly nightly build
+  branches:
+    include:
+    - master
+  always: true
 name: $(date:yyyyMMdd)$(rev:.r)
 resources:
   repositories:

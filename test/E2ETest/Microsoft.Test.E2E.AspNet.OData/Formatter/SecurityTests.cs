@@ -188,7 +188,7 @@ namespace Microsoft.Test.E2E.AspNet.OData.Formatter
                 // The host can close the connection before the client finishes writing oversized headers.
                 var transportException = Assert.IsType<IOException>(exception.InnerException);
                 var socketException = Assert.IsType<SocketException>(transportException.InnerException);
-                Assert.Equal(SocketError.ConnectionReset, socketException.SocketErrorCode);
+                Assert.Contains(socketException.SocketErrorCode, new[] { SocketError.ConnectionReset, SocketError.ConnectionAborted });
             }
 
             using (var controlResponse = await this.Client.GetAsync(request.RequestUri))

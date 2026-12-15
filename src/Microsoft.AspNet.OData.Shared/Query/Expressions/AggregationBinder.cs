@@ -178,40 +178,44 @@ namespace Microsoft.AspNet.OData.Query.Expressions
                 wta.Add(Expression.Bind(sourceProperty, this.LambdaParameter));
 
                 var aggrregatedPropertiesToFlatten = _aggregateExpressions.OfType<AggregateExpression>().Where(e => e.Method != AggregationMethod.VirtualPropertyCount).ToList();
-                // Generated Select will be stack like, meaning that first property in the list will be deepest one
-                // For example if we add $it.B.C, $it.B.D, select will look like
-                // new {
-                //      Value = $it.B.C
-                //      Next = new {
-                //          Value = $it.B.D
-                //      }
-                // }
-                // We are generated references (in currentContainerExpression) from  the begining of the  Select ($it.Value, then $it.Next.Value etc.)
-                // We have proper match we need insert properties in reverse order
-                // After this 
-                // properties = { $it.B.D, $it.B.C}
-                // _preFlattendMAp = { {$it.B.C, $it.Value}, {$it.B.D, $it.Next.Value} }
+                // Reverse storage preserves aggregate order during Root/Next/Next1 traversal.
+                // CreatePropertyAccess mirrors the balanced layout instead of assuming a Next chain.
                 var properties = new NamedPropertyExpression[aggrregatedPropertiesToFlatten.Count];
                 var aliasIdx = aggrregatedPropertiesToFlatten.Count - 1;
                 var aggParam = Expression.Parameter(wrapperType, "$it");
                 var currentContainerExpression = Expression.Property(aggParam, GroupByContainerProperty);
-                foreach (var aggExpression in aggrregatedPropertiesToFlatten)
+                // Tiny inputs keep indexed access to avoid cursor allocation.
+                using (IEnumerator<Expression> propertyAccesses = properties.Length > 7
+                    ? AggregationPropertyContainer.EnumeratePropertyAccesses(currentContainerExpression, properties.Length).GetEnumerator()
+                    : null)
                 {
-                    var alias = "Property" + aliasIdx.ToString(CultureInfo.CurrentCulture); // We just need unique alias, we aren't going to use it
+                    foreach (AggregateExpression aggExpression in aggrregatedPropertiesToFlatten)
+                    {
+                        string alias = "Property" + aliasIdx.ToString(CultureInfo.CurrentCulture); // We just need unique alias, we aren't going to use it
 
-                    // Add Value = $it.B.C
-                    var propAccessExpression = BindAccessor(aggExpression.Expression);
-                    var type = propAccessExpression.Type;
-                    propAccessExpression = WrapConvert(propAccessExpression);
-                    properties[aliasIdx] = new NamedPropertyExpression(Expression.Constant(alias), propAccessExpression);
+                        // Add Value = $it.B.C
+                        Expression propAccessExpression = BindAccessor(aggExpression.Expression);
+                        Type type = propAccessExpression.Type;
+                        propAccessExpression = WrapConvert(propAccessExpression);
+                        properties[aliasIdx] = new NamedPropertyExpression(Expression.Constant(alias), propAccessExpression);
 
-                    // Save $it.Container.Next.Value for future use
-                    UnaryExpression flatAccessExpression = Expression.Convert(
-                        Expression.Property(currentContainerExpression, "Value"),
-                        type);
-                    currentContainerExpression = Expression.Property(currentContainerExpression, "Next");
-                    _preFlattenedMap.Add(aggExpression.Expression, flatAccessExpression);
-                    aliasIdx--;
+                        Expression propertyContainer;
+                        if (propertyAccesses == null)
+                        {
+                            propertyContainer = AggregationPropertyContainer.CreatePropertyAccess(currentContainerExpression, aliasIdx, properties.Length);
+                        }
+                        else
+                        {
+                            propertyAccesses.MoveNext();
+                            propertyContainer = propertyAccesses.Current;
+                        }
+
+                        UnaryExpression flatAccessExpression = Expression.Convert(
+                            Expression.Property(propertyContainer, "Value"),
+                            type);
+                        _preFlattenedMap.Add(aggExpression.Expression, flatAccessExpression);
+                        aliasIdx--;
+                    }
                 }
 
                 var wrapperProperty = ResultClrType.GetProperty(GroupByContainerProperty);

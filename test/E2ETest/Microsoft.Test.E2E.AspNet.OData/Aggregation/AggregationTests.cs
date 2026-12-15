@@ -5,6 +5,7 @@
 // </copyright>
 //------------------------------------------------------------------------------
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net;
@@ -148,6 +149,82 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
             configuration.Count().Filter().OrderBy().Expand().MaxTop(null);
             configuration.MapODataServiceRoute("aggregation", "aggregation",
                 AggregationEdmModel.GetEdmModel(configuration));
+        }
+
+        [Fact]
+        public async Task AggregateBranchesPreserveProviderTranslationAndAliasAccess()
+        {
+            using (HttpClient client = new HttpClient())
+            using (HttpResponseMessage response = await client.GetAsync(string.Format(AggregationTestBaseUrl, BaseAddress) + "?$apply=aggregate(Id with sum as A0,Id with min as A1,Order/Price with max as A2,Id with average as A3,$count as A4,Order/Price with min as A5,Order/Price with average as A6)/filter(A0 eq 55 and A3 eq 5.5 and A6 eq 450)&$orderby=A2&$filter=A1 eq 1 and A4 eq 10 and A5 eq 0"))
+            {
+                string text = await response.Content.ReadAsStringAsync();
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var row = Assert.Single((JArray)JObject.Parse(text)["value"]);
+                decimal[] expected = { 55m, 1m, 900m, 5.5m, 10m, 0m, 450m };
+                for (int i = 0; i < 7; i++)
+                {
+                    Assert.Equal(expected[i], (decimal)row["A" + i]);
+                }
+            }
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public async Task GroupedAggregateBranchesPreserveProviderTranslationAndAliasAccess(bool filtered)
+        {
+            string apply = "groupby((Name),aggregate(Id with sum as A0,Id with min as A1,Order/Price with max as A2,Id with average as A3,$count as A4,Order/Price with min as A5,Order/Price with average as A6,Id with max as A7,Order/Price with sum as A8,Id with average as A9))";
+            if (filtered)
+            {
+                apply += "/filter(A0 ge 20 and A3 ge 5 and A6 eq 500)";
+            }
+
+            string query = "?$apply=" + apply + "&$orderby=A2 desc";
+            if (filtered)
+            {
+                query += "&$filter=A1 gt 0 and A4 ge 4 and A5 ge 100";
+            }
+
+            using (HttpClient client = new HttpClient())
+            using (HttpResponseMessage response = await client.GetAsync(string.Format(AggregationTestBaseUrl, BaseAddress) + query))
+            {
+                string text = await response.Content.ReadAsStringAsync();
+                Assert.True(response.IsSuccessStatusCode, text);
+                JArray rows = Assert.IsType<JArray>(JObject.Parse(text)["value"]);
+                Assert.Equal(filtered ? 2 : 3, rows.Count);
+                string[] names = { "Customer1", "Customer0", null };
+                decimal[][] expected =
+                {
+                    new decimal[] { 25m, 1m, 900m, 5m, 5m, 100m, 500m, 9m, 2500m, 5m },
+                    new decimal[] { 20m, 2m, 800m, 5m, 4m, 200m, 500m, 8m, 2000m, 5m },
+                    new decimal[] { 10m, 10m, 0m, 10m, 1m, 0m, 0m, 10m, 0m, 10m }
+                };
+                for (int row = 0; row < rows.Count; row++)
+                {
+                    Assert.Equal(names[row], (string)rows[row]["Name"]);
+                    for (int alias = 0; alias < 10; alias++)
+                    {
+                        Assert.Equal(expected[row][alias], (decimal)rows[row]["A" + alias]);
+                    }
+                }
+            }
+
+            if (!filtered)
+            {
+                string nestedApply = "groupby((Id,Name,Order/Name,Address/Street),aggregate($count as Rows))";
+                using (HttpClient client = new HttpClient())
+                using (HttpResponseMessage response = await client.GetAsync(string.Format(AggregationTestBaseUrl, BaseAddress) + "?$apply=" + Uri.EscapeDataString(nestedApply) + "&$filter=Id eq 2 and Order/Name eq 'Order0' and Address/Street eq 'Street0'"))
+                {
+                    string text = await response.Content.ReadAsStringAsync();
+                    Assert.True(response.IsSuccessStatusCode, text);
+                    JToken row = Assert.Single(Assert.IsType<JArray>(JObject.Parse(text)["value"]));
+                    Assert.Equal(2, (int)row["Id"]);
+                    Assert.Equal("Customer0", (string)row["Name"]);
+                    Assert.Equal("Order0", (string)row["Order"]["Name"]);
+                    Assert.Equal("Street0", (string)row["Address"]["Street"]);
+                    Assert.Equal(1, (int)row["Rows"]);
+                }
+            }
         }
 
 #region "SQL logging"
@@ -834,6 +911,29 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
 
             configuration.MapODataServiceRoute("aggregation", "aggregation",
                 builder.GetEdmModel());
+        }
+
+        [Theory]
+        [InlineData(1)]
+        [InlineData(2)]
+        [InlineData(3)]
+        [InlineData(7)]
+        [InlineData(15)]
+        public async Task AggregateBranchesPreserveEveryAliasAndFollowOnAccess(int count)
+        {
+            string aggregates = string.Join(",", Enumerable.Range(0, count).Select(i => "Id with sum as A" + i));
+            string apply = "aggregate(" + aggregates + ")/filter(A0 eq 6)";
+            using (HttpClient client = new HttpClient())
+            using (HttpResponseMessage response = await client.GetAsync(string.Format(AggregationTestBaseUrl, BaseAddress) + "?$apply=" + Uri.EscapeDataString(apply) + "&$filter=A" + (count - 1) + "%20eq%206&$orderby=A" + (count / 2)))
+            {
+                string text = await response.Content.ReadAsStringAsync();
+                Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                var row = Assert.Single((JArray)JObject.Parse(text)["value"]);
+                for (int i = 0; i < count; i++)
+                {
+                    Assert.Equal(6, (int)row["A" + i]);
+                }
+            }
         }
 
         [Fact]

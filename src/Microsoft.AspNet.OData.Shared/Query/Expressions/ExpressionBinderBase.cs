@@ -863,6 +863,7 @@ namespace Microsoft.AspNet.OData.Query.Expressions
             string nameToAdd = null;
             Type resultType = null;
             MemberInitExpression nextExpression = null;
+            MemberInitExpression next1Expression = null;
             Expression nestedExpression = null;
             foreach (var expr in expression.Bindings.OfType<MemberAssignment>())
             {
@@ -870,6 +871,10 @@ namespace Microsoft.AspNet.OData.Query.Expressions
                 if (initExpr != null && expr.Member.Name == "Next")
                 {
                     nextExpression = initExpr;
+                }
+                else if (initExpr != null && expr.Member.Name == "Next1")
+                {
+                    next1Expression = initExpr;
                 }
                 else if (expr.Member.Name == "Name")
                 {
@@ -907,6 +912,11 @@ namespace Microsoft.AspNet.OData.Query.Expressions
             if (nextExpression != null)
             {
                 CollectAssigments(flattenPropertyContainer, Expression.Property(source, "Next"), nextExpression, prefix);
+            }
+
+            if (next1Expression != null)
+            {
+                CollectAssigments(flattenPropertyContainer, Expression.Property(source, "Next1"), next1Expression, prefix);
             }
 
             if (nestedExpression != null)

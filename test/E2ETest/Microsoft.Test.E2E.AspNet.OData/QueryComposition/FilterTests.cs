@@ -26,6 +26,21 @@ namespace Microsoft.Test.E2E.AspNet.OData.QueryComposition
 {
     public class FilterTests : WebHostTestBase
     {
+        [Theory]
+        [InlineData(0)]
+        [InlineData(7749)]
+        [InlineData(20261224)]
+        [InlineData(int.MaxValue)]
+        public void ProductDataAlwaysIncludesRequiredFilterControl(int seed)
+        {
+            IEnumerable<Product> products = ModelHelper.CreateRandomProducts(seed);
+            Assert.Contains(products, product => product.Name != null && !product.Name.Contains("&") && !product.Name.Contains("+") && !product.Name.Contains("#") && !product.Name.Contains("%"));
+            if (seed == 7749)
+            {
+                Assert.Single(products);
+            }
+        }
+
         #region Test Data
         public static TheoryDataSet<string, IEnumerable<Product>> SpecialCharacterData
         {

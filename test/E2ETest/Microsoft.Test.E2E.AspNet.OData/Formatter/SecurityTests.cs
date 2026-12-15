@@ -7,8 +7,10 @@
 
 #if NETCORE
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using Microsoft.OData.Client;
 using Microsoft.OData.Edm;
@@ -19,9 +21,11 @@ using Newtonsoft.Json;
 using Xunit;
 #else
 using System.Collections.Generic;
+using System.IO;
 using System.Net.Http;
 using System.Net.Http.Formatting;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Threading.Tasks;
 using Microsoft.OData.Client;
 using Microsoft.OData.Edm;
@@ -150,20 +154,47 @@ namespace Microsoft.Test.E2E.AspNet.OData.Formatter
             response.EnsureSuccessStatusCode();
         }
 
-        [Fact]
-        public async Task BigDataServiceVersionHeaderShouldBeRejected()
+        [Theory]
+        [InlineData(100000)]
+        [InlineData(1000000)]
+        public async Task BigDataServiceVersionHeaderShouldBeRejected(int headerZeroCount)
         {
             var model = new Security_ArrayModel();
 
             AttackStringBuilder asb = new AttackStringBuilder();
-            asb.Append("3.0").Repeat("0", 100000);
+            asb.Append("3.0").Repeat("0", headerZeroCount);
             HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, this.BaseAddress + "/Security_ArrayModel");
             request.Content = new StringContent(JsonConvert.SerializeObject(model));
             request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse("application/json");
             request.Headers.Add("DataServiceVersion", asb.ToString());
-            var response = await this.Client.SendAsync(request);
+            using (var controlRequest = new HttpRequestMessage(HttpMethod.Get, request.RequestUri))
+            {
+                controlRequest.Headers.Add("OData-Version", "4.0");
+                using (var controlResponse = await this.Client.SendAsync(controlRequest))
+                {
+                    controlResponse.EnsureSuccessStatusCode();
+                }
+            }
 
-            Assert.False(response.IsSuccessStatusCode);
+            try
+            {
+                using (var response = await this.Client.SendAsync(request))
+                {
+                    Assert.False(response.IsSuccessStatusCode);
+                }
+            }
+            catch (HttpRequestException exception)
+            {
+                // The host can close the connection before the client finishes writing oversized headers.
+                var transportException = Assert.IsType<IOException>(exception.InnerException);
+                var socketException = Assert.IsType<SocketException>(transportException.InnerException);
+                Assert.Equal(SocketError.ConnectionReset, socketException.SocketErrorCode);
+            }
+
+            using (var controlResponse = await this.Client.GetAsync(request.RequestUri))
+            {
+                controlResponse.EnsureSuccessStatusCode();
+            }
         }
     }
 }

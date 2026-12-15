@@ -73,17 +73,22 @@ namespace Microsoft.AspNet.OData
             else
             {
                 int index = maxPageSize.IndexOf(preferenceHeaderName, StringComparison.OrdinalIgnoreCase) + preferenceHeaderName.Length;
-                String value = String.Empty;
+                int start = index;
+                int length = 0;
                 // A bare token (e.g. "Prefer: maxpagesize" with no "=value"), should not throw
                 if (index < maxPageSize.Length && maxPageSize[index++] == '=')
                 {
+                    start = index;
                     while (index < maxPageSize.Length && Char.IsDigit(maxPageSize[index]))
                     {
-                        value += maxPageSize[index++];
+                        index++;
                     }
+
+                    length = index - start;
                 }
                 int pageSize = -1;
-                if (Int32.TryParse(value, out pageSize))
+                // Preserve the existing digit boundary and culture-sensitive parsing, including custom signs.
+                if (length != 0 && Int32.TryParse(maxPageSize.Substring(start, length), out pageSize))
                 {
                     return pageSize;
                 }

@@ -7,6 +7,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.Threading;
 using Microsoft.AspNet.OData.Interfaces;
 using Xunit;
 
@@ -14,6 +16,63 @@ namespace Microsoft.AspNet.OData.Test
 {
     public class RequestPreferenceHelpersTest
     {
+        [Theory]
+        [InlineData("", false, -1)]
+        [InlineData("maxpagesize=", false, -1)]
+        [InlineData("maxpagesize=0", false, 0)]
+        [InlineData("maxpagesize=2147483647", true, int.MaxValue)]
+        [InlineData("maxpagesize=2147483648", false, -1)]
+        [InlineData("maxpagesize=12text", true, 12)]
+        [InlineData("maxpagesize=+2", false, -1)]
+        [InlineData("maxpagesize= 2", false, -1)]
+        [InlineData("maxpagesize=\u0661", false, -1)]
+        [InlineData("ODATA.MAXPAGESIZE=3", true, 3)]
+        public void PageSizePreferencePreservesNumericPrefix(string preference, bool expected, int expectedSize)
+        {
+            var headers = new FakeWebApiHeaders(preference);
+            Assert.Equal(expected, RequestPreferenceHelpers.RequestPrefersMaxPageSize(headers, out int size));
+            Assert.Equal(expectedSize, size);
+        }
+
+        [Fact]
+        public void PageSizePreferencePreservesCurrentCultureSigns()
+        {
+            var original = CultureInfo.CurrentCulture;
+            try
+            {
+                var culture = (CultureInfo)CultureInfo.InvariantCulture.Clone();
+                culture.NumberFormat.PositiveSign = "1";
+                culture.NumberFormat.NegativeSign = "\u0661";
+                Thread.CurrentThread.CurrentCulture = culture;
+                var headers = new FakeWebApiHeaders("maxpagesize=123");
+                Assert.True(RequestPreferenceHelpers.RequestPrefersMaxPageSize(headers, out int size));
+                Assert.Equal(23, size);
+                headers = new FakeWebApiHeaders("maxpagesize=\u06612");
+                Assert.False(RequestPreferenceHelpers.RequestPrefersMaxPageSize(headers, out size));
+                Assert.Equal(-1, size);
+            }
+            finally
+            {
+                Thread.CurrentThread.CurrentCulture = original;
+            }
+        }
+
+#if NETCORE
+        [Fact]
+        public void PageSizePreferenceUsesLinearDigitAllocation()
+        {
+            const int digits = 4096;
+            var headers = new FakeWebApiHeaders("maxpagesize=" + new string('0', digits) + "7");
+            Assert.True(RequestPreferenceHelpers.RequestPrefersMaxPageSize(headers, out _));
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            bool result = RequestPreferenceHelpers.RequestPrefersMaxPageSize(headers, out int size);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.True(result);
+            Assert.Equal(7, size);
+            Assert.True(allocated < 8L * digits + 4096, $"Allocated {allocated} bytes.");
+        }
+#endif
+
         [Fact]
         public void RequestPrefersMaxPageSize_ReturnsFalse_WhenMaxPageSizeIsZero()
         {

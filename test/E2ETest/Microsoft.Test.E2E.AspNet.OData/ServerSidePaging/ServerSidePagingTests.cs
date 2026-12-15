@@ -10,6 +10,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Threading.Tasks;
 using System.Xml;
@@ -17,10 +18,12 @@ using Microsoft.AspNet.OData.Builder;
 using Microsoft.AspNet.OData.Extensions;
 using Microsoft.AspNet.OData.Routing;
 using Microsoft.AspNet.OData.Routing.Conventions;
+using Microsoft.OData;
 using Microsoft.OData.Edm;
 using Microsoft.OData.Edm.Csdl;
 using Microsoft.Test.E2E.AspNet.OData.Common.Execution;
 using Microsoft.Test.E2E.AspNet.OData.Common.Extensions;
+using Microsoft.Test.E2E.AspNet.OData.ModelBuilder;
 using Newtonsoft.Json.Linq;
 using Xunit;
 
@@ -28,6 +31,88 @@ namespace Microsoft.Test.E2E.AspNet.OData.ServerSidePaging
 {
     public class ServerSidePagingTests : WebHostTestBase
     {
+        [Theory]
+        [InlineData(true, 2)]
+        [InlineData(false, 5)]
+        public async Task LongPagePreferencePreservesConfiguredPaging(bool leadingZeroes, int expectedCount)
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, this.BaseAddress + "/prefix/ServerSidePagingCustomers");
+            string value = leadingZeroes ? new string('0', 4096) + "2" : new string('9', 4096);
+            request.Headers.TryAddWithoutValidation("Prefer", "odata.maxpagesize=" + value);
+            var response = await this.Client.SendAsync(request);
+            var text = await response.Content.ReadAsStringAsync();
+            Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+            var body = JObject.Parse(text);
+            Assert.Equal(expectedCount, Assert.IsType<JArray>(body["value"]).Count);
+            Assert.EndsWith("ServerSidePagingCustomers?$skip=" + expectedCount, (string)body["@odata.nextLink"]);
+        }
+
+        [Theory]
+        [InlineData(true, false)]
+        [InlineData(true, true)]
+        [InlineData(false, false)]
+        [InlineData(false, true)]
+        public async Task BatchInnerPagePreferencePreservesCountsAndNextLinks(bool json, bool multiple)
+        {
+            string preference = "odata.maxpagesize=" + new string('0', 4096) + "2";
+            string payload;
+            if (json)
+            {
+                var requests = new JArray(new JObject { ["id"] = "1", ["method"] = "GET", ["url"] = "ServerSidePagingCustomers", ["headers"] = new JObject { ["Prefer"] = preference } });
+                if (multiple)
+                {
+                    requests.Add(new JObject { ["id"] = "2", ["method"] = "GET", ["url"] = "ServerSidePagingCustomers" });
+                }
+
+                payload = new JObject { ["requests"] = requests }.ToString();
+            }
+            else
+            {
+                payload = "--batch_paging\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\nGET ServerSidePagingCustomers HTTP/1.1\r\nPrefer: " + preference + "\r\nAccept: application/json\r\n\r\n";
+                if (multiple)
+                {
+                    payload += "\r\n--batch_paging\r\nContent-Type: application/http\r\nContent-Transfer-Encoding: binary\r\n\r\nGET ServerSidePagingCustomers HTTP/1.1\r\nAccept: application/json\r\n\r\n";
+                }
+
+                payload += "\r\n--batch_paging--\r\n";
+            }
+
+            using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Post, BaseAddress + "/pagingBatch/$batch"))
+            {
+                request.Content = new StringContent(payload, Encoding.UTF8);
+                request.Content.Headers.ContentType = MediaTypeHeaderValue.Parse(json ? "application/json" : "multipart/mixed; boundary=batch_paging");
+                using (HttpResponseMessage response = await Client.SendAsync(request))
+                {
+                    Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+                    using (Stream stream = await response.Content.ReadAsStreamAsync())
+                    using (var reader = new ODataMessageReader((IODataResponseMessage)new ODataMessageWrapper(stream, response.Content.Headers), new ODataMessageReaderSettings { BaseUri = new Uri(BaseAddress + "/pagingBatch/") }))
+                    {
+                        var batch = reader.CreateODataBatchReader();
+                        int operations = 0;
+                        while (batch.Read())
+                        {
+                            if (batch.State == ODataBatchReaderState.Operation)
+                            {
+                                var operation = batch.CreateOperationResponseMessage();
+                                Assert.Equal(200, operation.StatusCode);
+                                using (var bodyReader = new StreamReader(operation.GetStream()))
+                                {
+                                    var body = JObject.Parse(await bodyReader.ReadToEndAsync());
+                                    int expectedCount = operations == 0 ? 2 : 5;
+                                    Assert.Equal(expectedCount, Assert.IsType<JArray>(body["value"]).Count);
+                                    Assert.EndsWith("ServerSidePagingCustomers?$skip=" + expectedCount, (string)body["@odata.nextLink"]);
+                                }
+
+                                operations++;
+                            }
+                        }
+
+                        Assert.Equal(multiple ? 2 : 1, operations);
+                    }
+                }
+            }
+        }
+
         public ServerSidePagingTests(WebHostTestFixture fixture)
             : base(fixture)
         {
@@ -36,6 +121,8 @@ namespace Microsoft.Test.E2E.AspNet.OData.ServerSidePaging
         protected override void UpdateConfiguration(WebRouteConfiguration configuration)
         {
             configuration.Select().Filter().OrderBy().Expand().Count().MaxTop(null);
+            // Register the literal batch route before the parameterized prefix so the classic host reaches its handler.
+            configuration.MapODataServiceRoute("pagingBatch", "pagingBatch", GetEdmModel(configuration), new DefaultODataPathHandler(), ODataRoutingConventions.CreateDefault(), configuration.CreateDefaultODataBatchHandler());
             // NOTE: Brackets in prefix to force a call into `RouteCollection`'s `GetVirtualPath`
             configuration.MapODataServiceRoute(
                 routeName: "bracketsInPrefix",

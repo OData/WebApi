@@ -75,6 +75,11 @@ namespace Microsoft.Test.E2E.AspNet.OData.Common.Execution
         private IWebHost _selfHostServer = null;
 #else
         private IDisposable _selfHostServer = null;
+
+        static WebHostTestFixture()
+        {
+            SecurityHelper.AddIpListen();
+        }
 #endif
 
         /// <summary>
@@ -111,8 +116,6 @@ namespace Microsoft.Test.E2E.AspNet.OData.Common.Execution
         /// </remarks>
         public bool Initialize(Action<WebRouteConfiguration> testConfigurationAction)
         {
-            SecurityHelper.AddIpListen();
-
             int attempts = 0;
             while (attempts++ < 3)
             {
@@ -124,7 +127,11 @@ namespace Microsoft.Test.E2E.AspNet.OData.Common.Execution
                         {
                             if (_selfHostServer == null)
                             {
+#if NETCORE
+                                string serverName = IPAddress.Loopback.ToString();
+#else
                                 string serverName = "localhost";
+#endif
                                 // setup base address
                                 _port = PortArranger.Reserve();
                                 this.BaseAddress = string.Format(NormalBaseAddressTemplate, serverName, _port.ToString());

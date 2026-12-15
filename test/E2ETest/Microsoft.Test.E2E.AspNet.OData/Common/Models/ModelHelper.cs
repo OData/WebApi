@@ -18,9 +18,26 @@ namespace Microsoft.Test.E2E.AspNet.OData.Common.Models
     {
         public static IEnumerable<Product> CreateRandomProducts()
         {
-            int seed = RandomSeedGenerator.GetRandomSeed();
+            return CreateRandomProducts(RandomSeedGenerator.GetRandomSeed());
+        }
+
+        public static IEnumerable<Product> CreateRandomProducts(int seed)
+        {
             var r = new Random(seed);
-            var products = new List<Product>();
+            // Filter operator cases require a usable comparison name even when random rows are empty or unsuitable.
+            var products = new List<Product>
+            {
+                new Product
+                {
+                    ID = 1000,
+                    Name = "abc",
+                    Price = 1000m,
+                    PublishDate = new DateTimeOffset(2012, 12, 31, 12, 0, 0, TimeSpan.Zero),
+                    Date = new Date(1000, 1, 1),
+                    TimeOfDay = new TimeOfDay(1, 2, 3, 0),
+                    Taxable = true
+                }
+            };
             try
             {
                 for (int i = 0; i < r.Next(5000); i++)

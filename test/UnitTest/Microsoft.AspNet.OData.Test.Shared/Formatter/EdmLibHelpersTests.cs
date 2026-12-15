@@ -33,10 +33,44 @@ namespace Microsoft.AspNet.OData.Test.Formatter
         [InlineData(typeof(IEnumerable<int>), "IEnumerable_1OfInt32")]
         [InlineData(typeof(IEnumerable<Func<int, string>>), "IEnumerable_1OfFunc_2OfInt32_String")]
         [InlineData(typeof(List<Func<int, string>>), "List_1OfFunc_2OfInt32_String")]
+        [InlineData(typeof(Dictionary<List<int>, IEnumerable<string>>), "Dictionary_2OfList_1OfInt32_IEnumerable_1OfString")]
+        [InlineData(typeof(Dictionary<,>), "Dictionary_2OfTKey_TValue")]
+        [InlineData(typeof(List<int>[]), "List`1[]")]
+        [InlineData(typeof(List<int[]>), "List_1OfInt32[]")]
         public void EdmFullName(Type clrType, string expectedName)
         {
             Assert.Equal(expectedName, clrType.EdmName());
+            Assert.Equal(clrType.Namespace + "." + expectedName, clrType.EdmFullName());
         }
+
+#if NETCORE
+        [Fact]
+        public void DeepGenericNameUsesOutputProportionalAllocation()
+        {
+            const int depth = 128;
+            Type type = typeof(int);
+            for (int i = 0; i < depth; i++)
+            {
+                type = typeof(List<>).MakeGenericType(type);
+            }
+
+            string expected = string.Concat(Enumerable.Repeat("List_1Of", depth)) + "Int32";
+            string expectedFullName = type.Namespace + "." + expected;
+            Assert.Equal(expected, type.EdmName());
+            Assert.Equal(expectedFullName, type.EdmFullName());
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            string actual = type.EdmName();
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(expected, actual);
+            Assert.True(allocated < 32L * expected.Length + 4096, $"Allocated {allocated} bytes.");
+
+            before = GC.GetAllocatedBytesForCurrentThread();
+            string actualFullName = type.EdmFullName();
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            Assert.Equal(expectedFullName, actualFullName);
+            Assert.True(allocated < 32L * expectedFullName.Length + 4096, $"Allocated {allocated} bytes.");
+        }
+#endif
 
         [Theory]
         [InlineData(typeof(char), typeof(string))]

@@ -16,6 +16,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Text;
 using System.Xml.Linq;
 using Microsoft.AspNet.OData.Adapters;
 using Microsoft.AspNet.OData.Builder;
@@ -893,7 +894,15 @@ namespace Microsoft.AspNet.OData.Formatter
 
         public static string EdmFullName(this Type clrType)
         {
-            return String.Format(CultureInfo.InvariantCulture, "{0}.{1}", clrType.Namespace, clrType.EdmName());
+            if (!TypeHelper.IsGenericType(clrType))
+            {
+                return string.Concat(clrType.Namespace, ".", clrType.Name);
+            }
+
+            StringBuilder builder = new StringBuilder(clrType.Namespace);
+            builder.Append('.');
+            AppendClrTypeName(builder, clrType);
+            return builder.ToString();
         }
 
         public static IEnumerable<IEdmStructuralProperty> GetConcurrencyProperties(this IEdmModel model, IEdmNavigationSource navigationSource)
@@ -1179,13 +1188,50 @@ namespace Microsoft.AspNet.OData.Formatter
             {
                 return type.Name;
             }
-            else
+            StringBuilder builder = new StringBuilder();
+            AppendClrTypeName(builder, type);
+            return builder.ToString();
+        }
+
+        private static void AppendClrTypeName(StringBuilder builder, Type type)
+        {
+            // Preserve the recursive name grammar without rebuilding already-emitted argument names.
+            Stack<KeyValuePair<Type[], int>> pending = new Stack<KeyValuePair<Type[], int>>();
+            while (true)
             {
-                return String.Format(
-                    CultureInfo.InvariantCulture,
-                    "{0}Of{1}",
-                    type.Name.Replace('`', '_'),
-                    String.Join("_", type.GetGenericArguments().Select(t => MangleClrTypeName(t))));
+                if (TypeHelper.IsGenericType(type))
+                {
+                    foreach (char character in type.Name)
+                    {
+                        builder.Append(character == '`' ? '_' : character);
+                    }
+
+                    builder.Append("Of");
+                    Type[] arguments = type.GetGenericArguments();
+                    pending.Push(new KeyValuePair<Type[], int>(arguments, 1));
+                    type = arguments[0];
+                    continue;
+                }
+
+                builder.Append(type.Name);
+                bool hasNext = false;
+                while (pending.Count != 0)
+                {
+                    KeyValuePair<Type[], int> frame = pending.Pop();
+                    if (frame.Value < frame.Key.Length)
+                    {
+                        builder.Append('_');
+                        type = frame.Key[frame.Value];
+                        pending.Push(new KeyValuePair<Type[], int>(frame.Key, frame.Value + 1));
+                        hasNext = true;
+                        break;
+                    }
+                }
+
+                if (!hasNext)
+                {
+                    return;
+                }
             }
         }
     }

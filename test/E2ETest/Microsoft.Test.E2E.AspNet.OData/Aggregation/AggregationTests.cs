@@ -742,6 +742,40 @@ namespace Microsoft.Test.E2E.AspNet.OData.Aggregation
             Assert.Equal("Customer1", results[1]["Name"].ToString());
         }
 
+        [Theory]
+        [InlineData(0)]
+        [InlineData(1)]
+        [InlineData(8)]
+        [InlineData(32)]
+        public async Task ComputeChainPreservesNamesAndQueryComposition(int depth)
+        {
+            string apply = string.Join("/", Enumerable.Range(0, depth).Select(i => "compute(" + (i == 0 ? "Id" : "C" + (i - 1)) + " add 1 as C" + i + ")"));
+            string property = depth == 0 ? "Id" : "C" + (depth - 1);
+            string query = (depth == 0 ? "?" : "?$apply=" + apply + "&") + "$filter=" + property + " ge " + (8 + depth) + "&$count=true&$format=json";
+            using (HttpClient client = new HttpClient())
+            using (HttpRequestMessage request = new HttpRequestMessage(HttpMethod.Get, string.Format(AggregationTestBaseUrl + query, BaseAddress)))
+            {
+                request.Headers.Accept.Add(MediaTypeWithQualityHeaderValue.Parse("application/json;odata.metadata=none"));
+                using (HttpResponseMessage response = await client.SendAsync(request))
+                {
+                    Assert.True(response.StatusCode == HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+                    JObject result = await response.Content.ReadAsObject<JObject>();
+                    JArray rows = Assert.IsType<JArray>(result["value"]);
+                    Assert.Equal(3, (int)result["@odata.count"]);
+                    Assert.Equal(3, rows.Count);
+                    for (int row = 0; row < rows.Count; row++)
+                    {
+                        int id = (int)rows[row]["Id"];
+                        Assert.InRange(id, 8, 10);
+                        for (int i = 0; i < depth; i++)
+                        {
+                            Assert.Equal(id + i + 1, (int)rows[row]["C" + i]);
+                        }
+                    }
+                }
+            }
+        }
+
         [Fact]
         public async Task ComputeWorks()
         {

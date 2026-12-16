@@ -4,7 +4,18 @@ trigger:
     - master
 
 pr:
-  - master
+  autoCancel: false
+  branches:
+    include:
+    - master
+
+schedules:
+- cron: "0 4 * * Sat"
+  displayName: Weekly rolling build
+  branches:
+    include:
+    - master
+  always: true
 
 name: $(date:yyyyMMdd)$(rev:.r)
 variables:

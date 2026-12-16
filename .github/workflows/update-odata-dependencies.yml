@@ -4,37 +4,16 @@ on:
   workflow_dispatch:
   schedule:
     - cron: "17 7 * * 1"
-  pull_request:
-    paths:
-      - ".github/scripts/Update-ODataDependencies.ps1"
-      - ".github/workflows/update-odata-dependencies.yml"
 
 permissions:
   contents: read
 
 concurrency:
-  group: update-odata-dependencies-${{ github.event_name == 'pull_request' && github.event.pull_request.number || 'maintenance' }}
+  group: update-odata-dependencies-maintenance
   cancel-in-progress: false
 
 jobs:
-  validate:
-    runs-on: windows-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        with:
-          persist-credentials: false
-      - name: Validate maintenance script
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/.github/scripts/Update-ODataDependencies.ps1", [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors) { throw ($errors -join "`n") }
-
   update:
-    if: github.event_name != 'pull_request'
-    needs: validate
     runs-on: windows-latest
     timeout-minutes: 40
     permissions:

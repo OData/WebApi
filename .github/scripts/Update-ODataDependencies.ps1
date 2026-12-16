@@ -46,13 +46,15 @@ if ($Phase -ne "Update") {
     if (@(git diff --cached --name-only).Count) { throw "Unexpected staged changes." }
     $body = "## Summary`n`n$env:UPDATE_BODY`n`n## Validation`n`nAll affected projects restored for their declared target frameworks. No prerelease dependency updates were introduced; existing branch compatibility bounds are preserved."
     $title = "$env:UPDATE_SUMMARY on $TargetBranch"
+    $identity = if ($env:VERSION_SUFFIX) { "OData-Maintenance-Update: $env:VERSION_SUFFIX" } else { "" }
+    if ($identity) { $body += "`n`n<!-- $identity -->" }
     if ($env:EXISTING_PULL_REQUEST) {
         $pr = gh pr view $env:EXISTING_PULL_REQUEST --repo $env:GITHUB_REPOSITORY --json state,headRefName,headRefOid,baseRefName,isCrossRepository,title,body | ConvertFrom-Json
         if ($pr.state -ne "OPEN" -or $pr.isCrossRepository -or $pr.baseRefName -cne $TargetBranch -or $pr.headRefName -cne $env:EXISTING_BRANCH -or $pr.headRefOid -cne $env:EXISTING_HEAD -or (git rev-parse HEAD) -cne $env:EXISTING_HEAD) { throw "The maintenance PR changed after validation." }
         if ($files.Count) {
             git add -- $files
-            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title
-            git @gitAuth push origin "HEAD:refs/heads/$env:EXISTING_BRANCH"
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title -m $identity
+            git @gitAuth push "--force-with-lease=refs/heads/$($env:EXISTING_BRANCH):$($env:EXISTING_HEAD)" origin "HEAD:refs/heads/$env:EXISTING_BRANCH"
         }
         if ($pr.title -cne $title -or $pr.body.Replace("`r`n", "`n").TrimEnd() -cne $body.Replace("`r`n", "`n").TrimEnd()) {
             gh pr edit $env:EXISTING_PULL_REQUEST --repo $env:GITHUB_REPOSITORY --title $title --body $body
@@ -63,6 +65,19 @@ if ($Phase -ne "Update") {
     if (!$env:VERSION_SUFFIX) { throw "Missing maintenance update identity." }
     $existing = gh pr list --repo $env:GITHUB_REPOSITORY --base $TargetBranch --head $branch --state all --json url --jq '.[0].url'
     if ($existing) { Write-Host "Leaving existing maintenance PR unchanged: $existing"; return }
+    $pages = gh api --paginate --slurp --method GET "repos/$env:GITHUB_REPOSITORY/pulls" -f state=closed -f "base=$TargetBranch" -f per_page=100 | ConvertFrom-Json -NoEnumerate
+    $closed = @($pages | ForEach-Object { $_ } | Where-Object {
+        !$_.merged_at -and $_.head.repo.full_name -eq $env:GITHUB_REPOSITORY -and ($_.head.ref -ceq $prefix -or $_.head.ref.StartsWith("$prefix-", [StringComparison]::Ordinal))
+    })
+    foreach ($pr in $closed) {
+        $message = (gh api "repos/$env:GITHUB_REPOSITORY/git/commits/$($pr.head.sha)" --jq '.message') -join "`n"
+        $recorded = @($message -split '\r?\n' | Where-Object { $_ -cmatch '^OData-Maintenance-Update: ' })
+        if ($recorded.Count -gt 1) { throw "The closed maintenance PR has ambiguous update identities: $($pr.html_url)" }
+        if (($recorded.Count -eq 1 -and $recorded[0] -ceq $identity) -or ($recorded.Count -eq 0 -and ([string]$pr.body).Contains("<!-- $identity -->"))) {
+            Write-Host "Leaving declined maintenance update unchanged: $($pr.html_url)"
+            return
+        }
+    }
     $remote = git @gitAuth ls-remote --heads origin "refs/heads/$branch"
     if ($remote) {
         git @gitAuth fetch origin "refs/heads/$branch"
@@ -77,7 +92,7 @@ if ($Phase -ne "Update") {
     else {
         git switch -c $branch
         git add -- $files
-        git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title
+        git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title -m $identity
         git @gitAuth push origin "HEAD:refs/heads/$branch"
     }
     gh pr create --repo $env:GITHUB_REPOSITORY --base $TargetBranch --head $branch --title $title --body $body

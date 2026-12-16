@@ -1,0 +1,11 @@
+{
+  "versionFile": "tools/WebStack.versions.settings.targets",
+  "families": [
+    { "name": "ODataLib", "packages": ["Microsoft.OData.Core", "Microsoft.OData.Edm", "Microsoft.Spatial"], "rangeProperty": "ODataLibPackageDependency" },
+    { "name": "ModelBuilder", "packages": ["Microsoft.OData.ModelBuilder"] }
+  ],
+  "restoreProjects": [
+    "src/Microsoft.AspNet.OData/Microsoft.AspNet.OData.csproj",
+    "src/Microsoft.AspNetCore.OData/Microsoft.AspNetCore.OData.csproj"
+  ]
+}

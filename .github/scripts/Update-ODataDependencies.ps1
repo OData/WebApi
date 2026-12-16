@@ -32,7 +32,7 @@ function Read-GitText {
     param([string] $Ref, [string] $File)
     if ($Ref) {
         $process = [Diagnostics.Process]::new()
-        $process.StartInfo.FileName = (Get-Command git -CommandType Application).Source
+        $process.StartInfo.FileName = (Get-Command git -CommandType Application | Select-Object -First 1).Source
         $process.StartInfo.UseShellExecute = $false
         $process.StartInfo.RedirectStandardOutput = $true
         $process.StartInfo.RedirectStandardError = $true

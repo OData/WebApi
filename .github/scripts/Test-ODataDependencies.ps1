@@ -7,6 +7,7 @@ $originalOutput = $env:GITHUB_OUTPUT
 $year = (Get-Date).Year
 $cases = @(
     @{ Name = "stable-bounded"; Base = "9.5.0"; Current = "9.5.0"; Latest = "9.6.0"; Expected = "9.6.0"; Changed = "true"; Updates = "true" },
+    @{ Name = "multiple-git-installations"; MultipleGit = $true; Base = "9.5.0"; Current = "9.5.0"; Latest = "9.6.0"; Expected = "9.6.0"; Changed = "true"; Updates = "true" },
     @{ Name = "identical"; Base = "9.5.0"; Current = "9.5.0"; Latest = "9.5.0"; Expected = "9.5.0"; Changed = "false"; Updates = "false" },
     @{ Name = "pending-identical"; Base = "9.5.0"; Current = "9.6.0"; Latest = "9.6.0"; Expected = "9.6.0"; Changed = "false"; Updates = "true" },
     @{ Name = "refresh"; Base = "9.5.0"; Current = "9.6.0"; Latest = "9.7.0"; Expected = "9.7.0"; Changed = "true"; Updates = "true" },
@@ -93,6 +94,12 @@ try {
             if ($case.Model -and $Uri -like "*/microsoft.odata.modelbuilder/*") { return @{ versions = @("2.0.0", "2.1.0", "3.0.0") } }
             if ($case.Name -eq "legacy-intersection") { return @{ versions = @($(if ($Uri -like "*/microsoft.odata.core/*") { "7.20.0" } else { "7.21.0" })) } }
             return @{ versions = @($case.Base, $case.Latest, "$($case.Latest)-preview.99", $(if ($case.Legacy) { "8.0.0" } elseif ($case.Base -like "10.*") { "11.0.0" } else { "10.0.0" })) }
+        }
+        function Get-Command {
+            param([string] $Name, [Management.Automation.CommandTypes] $CommandType)
+            $commands = @(Microsoft.PowerShell.Core\Get-Command -Name $Name -CommandType $CommandType)
+            if ($case.MultipleGit) { return @($commands[0], $commands[0]) }
+            return $commands
         }
         $env:GITHUB_OUTPUT = Join-Path $fixture "output.txt"
         $failure = $null

@@ -1,6 +1,6 @@
 $ErrorActionPreference = "Stop"
 $PSNativeCommandUseErrorActionPreference = $true
-$git = (Get-Command git -CommandType Application).Source
+$git = (Get-Command git -CommandType Application | Select-Object -First 1).Source
 $publisher = Join-Path $PSScriptRoot "Publish-ODataDependencies.ps1"
 $updater = Join-Path $PSScriptRoot "Update-ODataDependencies.ps1"
 $policy = Get-Content (Join-Path $PSScriptRoot "..\dependency-policy.json") -Raw | ConvertFrom-Json

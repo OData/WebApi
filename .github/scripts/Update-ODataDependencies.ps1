@@ -51,9 +51,10 @@ if ($Phase -ne "Update") {
     if ($env:EXISTING_PULL_REQUEST) {
         $pr = gh pr view $env:EXISTING_PULL_REQUEST --repo $env:GITHUB_REPOSITORY --json state,headRefName,headRefOid,baseRefName,isCrossRepository,title,body | ConvertFrom-Json
         if ($pr.state -ne "OPEN" -or $pr.isCrossRepository -or $pr.baseRefName -cne $TargetBranch -or $pr.headRefName -cne $env:EXISTING_BRANCH -or $pr.headRefOid -cne $env:EXISTING_HEAD -or (git rev-parse HEAD) -cne $env:EXISTING_HEAD) { throw "The maintenance PR changed after validation." }
-        if ($files.Count) {
-            git add -- $files
-            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title -m $identity
+        $recordedIdentity = @(git log -1 --format=%B | Where-Object { $_ -cmatch '^OData-Maintenance-Update: ' })
+        if ($files.Count -or ($identity -and ($recordedIdentity.Count -ne 1 -or $recordedIdentity[0] -cne $identity))) {
+            if ($files.Count) { git add -- $files }
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --allow-empty -m $title -m $identity
             git @gitAuth push "--force-with-lease=refs/heads/$($env:EXISTING_BRANCH):$($env:EXISTING_HEAD)" origin "HEAD:refs/heads/$env:EXISTING_BRANCH"
         }
         if ($pr.title -cne $title -or $pr.body.Replace("`r`n", "`n").TrimEnd() -cne $body.Replace("`r`n", "`n").TrimEnd()) {

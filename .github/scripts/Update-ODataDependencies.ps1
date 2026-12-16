@@ -1,8 +1,8 @@
 [CmdletBinding()]
 param(
+    [ValidateSet("Inspect", "Update", "Publish")][string] $Phase = "Update",
     [string] $RepositoryPath = ".",
     [string] $TargetBranch,
-    [string] $PolicyFile = (Join-Path $PSScriptRoot "..\dependency-policy.json"),
     [ValidatePattern('^[0-9a-f]{40,64}$')][string] $BaselineRef,
     [string] $ValidateRef,
     [switch] $VerifyRestoredPackages,
@@ -10,8 +10,86 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+$PSNativeCommandUseErrorActionPreference = $true
 $root = (Resolve-Path -LiteralPath $RepositoryPath).Path
-$policy = Get-Content -LiteralPath $PolicyFile -Raw | ConvertFrom-Json
+if ($Phase -ne "Update") {
+    if (!$TargetBranch) { throw "A target branch is required for PR inspection or publication." }
+    Set-Location -LiteralPath $root
+    $gitAuth = @("-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential")
+    $prefix = "auto/update-odata-dependencies-$TargetBranch"
+    if ($Phase -eq "Inspect") {
+        $target = git rev-parse HEAD
+        "target-head=$target" >> $env:GITHUB_OUTPUT
+        $pages = gh api --paginate --slurp --method GET "repos/$env:GITHUB_REPOSITORY/pulls" -f state=open -f "base=$TargetBranch" -f per_page=100 | ConvertFrom-Json -NoEnumerate
+        $prs = @($pages | ForEach-Object { $_ } | Where-Object {
+            $_.head.repo.full_name -eq $env:GITHUB_REPOSITORY -and ($_.head.ref -ceq $prefix -or $_.head.ref.StartsWith("$prefix-", [StringComparison]::Ordinal))
+        })
+        if ($prs.Count -gt 1) { throw "Multiple maintenance PRs already exist for $TargetBranch. Resolve them before retrying." }
+        if ($prs.Count -eq 1) {
+            $pr = $prs[0]
+            git @gitAuth fetch origin "refs/heads/$($pr.head.ref)"
+            $head = git rev-parse FETCH_HEAD
+            if ($head -cne $pr.head.sha) { throw "The maintenance PR changed during inspection." }
+            & $PSCommandPath -RepositoryPath $root -BaselineRef $target -ValidateRef $head
+            git switch --detach $head
+            "pull-request=$($pr.number)" >> $env:GITHUB_OUTPUT
+            "branch=$($pr.head.ref)" >> $env:GITHUB_OUTPUT
+            "head=$head" >> $env:GITHUB_OUTPUT
+            Write-Host "Reusing maintenance PR $($pr.html_url)"
+        }
+        return
+    }
+
+    $files = @(git diff --name-only)
+    $managed = @($env:MANAGED_FILES | ConvertFrom-Json)
+    if (($files.Count -eq 0 -and !$env:EXISTING_PULL_REQUEST) -or @($files | Where-Object { $_ -notin $managed }).Count) { throw "Expected only managed dependency or revision-year changes." }
+    if (@(git diff --cached --name-only).Count) { throw "Unexpected staged changes." }
+    $body = "## Summary`n`n$env:UPDATE_BODY`n`n## Validation`n`nAll affected projects restored for their declared target frameworks. No prerelease dependency updates were introduced; existing branch compatibility bounds are preserved."
+    $title = "$env:UPDATE_SUMMARY on $TargetBranch"
+    if ($env:EXISTING_PULL_REQUEST) {
+        $pr = gh pr view $env:EXISTING_PULL_REQUEST --repo $env:GITHUB_REPOSITORY --json state,headRefName,headRefOid,baseRefName,isCrossRepository,title,body | ConvertFrom-Json
+        if ($pr.state -ne "OPEN" -or $pr.isCrossRepository -or $pr.baseRefName -cne $TargetBranch -or $pr.headRefName -cne $env:EXISTING_BRANCH -or $pr.headRefOid -cne $env:EXISTING_HEAD -or (git rev-parse HEAD) -cne $env:EXISTING_HEAD) { throw "The maintenance PR changed after validation." }
+        if ($files.Count) {
+            git add -- $files
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title
+            git @gitAuth push origin "HEAD:refs/heads/$env:EXISTING_BRANCH"
+        }
+        if ($pr.title -cne $title -or $pr.body.Replace("`r`n", "`n").TrimEnd() -cne $body.Replace("`r`n", "`n").TrimEnd()) {
+            gh pr edit $env:EXISTING_PULL_REQUEST --repo $env:GITHUB_REPOSITORY --title $title --body $body
+        }
+        return
+    }
+    $branch = "$prefix-$env:VERSION_SUFFIX"
+    if (!$env:VERSION_SUFFIX) { throw "Missing maintenance update identity." }
+    $existing = gh pr list --repo $env:GITHUB_REPOSITORY --base $TargetBranch --head $branch --state all --json url --jq '.[0].url'
+    if ($existing) { Write-Host "Leaving existing maintenance PR unchanged: $existing"; return }
+    $remote = git @gitAuth ls-remote --heads origin "refs/heads/$branch"
+    if ($remote) {
+        git @gitAuth fetch origin "refs/heads/$branch"
+        $publishedFiles = @(git diff --name-only HEAD...FETCH_HEAD)
+        if ((($files | Sort-Object) -join "`n") -cne (($publishedFiles | Sort-Object) -join "`n")) { throw "An existing update branch changes different files." }
+        foreach ($file in $files) {
+            $published = git rev-parse "FETCH_HEAD:$file"
+            $validated = git hash-object "--path=$file" -- $file
+            if ($published -cne $validated) { throw "An existing update branch differs from the validated update." }
+        }
+    }
+    else {
+        git switch -c $branch
+        git add -- $files
+        git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit -m $title
+        git @gitAuth push origin "HEAD:refs/heads/$branch"
+    }
+    gh pr create --repo $env:GITHUB_REPOSITORY --base $TargetBranch --head $branch --title $title --body $body
+    return
+}
+
+$versionFile = "tools/WebStack.versions.settings.targets"
+$families = @(
+    @{ name = "ODataLib"; packages = @("Microsoft.OData.Core", "Microsoft.OData.Edm", "Microsoft.Spatial"); rangeProperty = "ODataLibPackageDependency" },
+    @{ name = "ModelBuilder"; packages = @("Microsoft.OData.ModelBuilder") }
+)
+$restoreProjects = @("src/Microsoft.AspNet.OData/Microsoft.AspNet.OData.csproj", "src/Microsoft.AspNetCore.OData/Microsoft.AspNetCore.OData.csproj")
 $encoding = [Text.UTF8Encoding]::new($false, $true)
 $fileEncodings = @{}
 $refEncodings = @{}
@@ -77,7 +155,6 @@ function Get-Entries {
     param([string] $Text, [string] $File, $Family, [version] $Floor, [version] $Maximum)
     $search = [regex]::Replace($Text, '(?s)<!--.*?-->', { param($match) " " * $match.Length }, [Text.RegularExpressions.RegexOptions]::None, $timeout)
     foreach ($package in $Family.packages) {
-        if ($package -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') { throw "Invalid package policy." }
         $id = [regex]::Escape($package)
         $patterns = @(
             @{ Kind = "Package"; Pattern = '<(?:PackageReference|PackageVersion)\b(?=[^>]*\bInclude\s*=\s*["'']' + $id + '["''])[^>]*\bVersion\s*=\s*["''](?<value>' + $versionPattern + ')["'']' },
@@ -95,7 +172,7 @@ function Get-Entries {
             }
         }
     }
-    if ($Family.rangeProperty -and $File -ceq $policy.versionFile) {
+    if ($Family.rangeProperty -and $File -ceq $versionFile) {
         $range = Get-Range $Text $Family
         $value = $range.Match.Groups["value"]
         [pscustomobject]@{ File = $File; Package = $Family.name; Kind = "Range"; Index = $value.Index; Length = $value.Length; Value = $value.Value; Number = $range.Minimum }
@@ -113,30 +190,28 @@ function Get-Year {
 
 $tracked = @(git -C $root ls-files)
 if ($LASTEXITCODE) { throw "Cannot inspect tracked project files." }
-$files = @(@($tracked | Where-Object { $_ -like "*.csproj" -or $_ -eq "packages.config" -or $_ -like "*/packages.config" }) + $policy.versionFile | Sort-Object -Unique)
+$files = @(@($tracked | Where-Object { $_ -like "*.csproj" -or $_ -eq "packages.config" -or $_ -like "*/packages.config" }) + $versionFile | Sort-Object -Unique)
 $baseTracked = @(git -C $root ls-tree -r --name-only $BaselineRef)
 if ($LASTEXITCODE) { throw "Cannot inspect target project files." }
-$baseFiles = @(@($baseTracked | Where-Object { $_ -like "*.csproj" -or $_ -eq "packages.config" -or $_ -like "*/packages.config" }) + $policy.versionFile | Sort-Object -Unique)
+$baseFiles = @(@($baseTracked | Where-Object { $_ -like "*.csproj" -or $_ -eq "packages.config" -or $_ -like "*/packages.config" }) + $versionFile | Sort-Object -Unique)
 if (($files -join "`n") -cne ($baseFiles -join "`n")) { throw "The target project layout changed; refresh the maintenance branch before retrying." }
-if ($policy.versionFile -notin $tracked -or $policy.versionFile -match '(^|[\\/])\.\.([\\/]|$)' -or [IO.Path]::IsPathRooted($policy.versionFile)) { throw "Invalid version-file policy." }
+if ($versionFile -notin $tracked) { throw "The revision-year file is not tracked." }
 $baseline = @{}
 $current = @{}
 foreach ($file in $files) {
     $baseline[$file] = Read-GitText $BaselineRef $file
     $current[$file] = Read-GitText "" $file
 }
-$baselineYear = Get-Year $baseline[$policy.versionFile]
-$previousYear = Get-Year $current[$policy.versionFile]
+$baselineYear = Get-Year $baseline[$versionFile]
+$previousYear = Get-Year $current[$versionFile]
 $changes = @()
 $edits = @{}
-$managed = @($policy.versionFile)
-$restore = @($policy.restoreProjects)
-if ($TargetBranch -and $policy.branchRestoreProjects) { $restore += @($policy.branchRestoreProjects.$TargetBranch) }
-$restore = @($restore | Where-Object { $_ })
+$managed = @($versionFile)
+$restore = @($restoreProjects)
 
 if ($VerifyRestoredPackages) {
-    foreach ($family in $policy.families) {
-        $range = Get-Range $current[$policy.versionFile] $family
+    foreach ($family in $families) {
+        $range = Get-Range $current[$versionFile] $family
         foreach ($file in @($files | Where-Object { $_ -like "*.csproj" })) {
             $entries = @(Get-Entries $current[$file] $file $family $range.Minimum $range.Maximum)
             foreach ($package in $family.packages) {
@@ -165,9 +240,9 @@ if ($ValidateRef) {
         $before = Read-GitText $mergeBase $file
         $after = Read-GitText $ValidateRef $file
         if ($refEncodings["$mergeBase|$file"] -ne $refEncodings["$ValidateRef|$file"]) { throw "The maintenance branch changes the encoding of $file." }
-        foreach ($family in $policy.families) {
-            $baseRange = Get-Range (Read-GitText $mergeBase $policy.versionFile) $family
-            $newRange = Get-Range (Read-GitText $ValidateRef $policy.versionFile) $family
+        foreach ($family in $families) {
+            $baseRange = Get-Range (Read-GitText $mergeBase $versionFile) $family
+            $newRange = Get-Range (Read-GitText $ValidateRef $versionFile) $family
             if ($baseRange.Maximum -ne $newRange.Maximum) { throw "The maintenance branch changes a dependency upper bound." }
             $floor = if ($baseRange.Minimum -lt $newRange.Minimum) { $baseRange.Minimum } else { $newRange.Minimum }
             $beforeEntries = @(Get-Entries $before $file $family $floor $baseRange.Maximum)
@@ -176,7 +251,7 @@ if ($ValidateRef) {
             foreach ($entry in @($beforeEntries | Sort-Object Index -Descending)) { $before = $before.Remove($entry.Index, $entry.Length).Insert($entry.Index, "MAINTAINED_VERSION") }
             foreach ($entry in @($afterEntries | Sort-Object Index -Descending)) { $after = $after.Remove($entry.Index, $entry.Length).Insert($entry.Index, "MAINTAINED_VERSION") }
         }
-        if ($file -ceq $policy.versionFile) {
+        if ($file -ceq $versionFile) {
             Get-Year (Read-GitText $ValidateRef $file) | Out-Null
             foreach ($pattern in @('(?<=<VersionStartYear\b[^>]*>)\d{4}(?=</VersionStartYear>)', '(?<=year(?: minus |-))\d{4}')) {
                 $before = [regex]::Replace($before, $pattern, "MAINTAINED_YEAR", [Text.RegularExpressions.RegexOptions]::None, $timeout)
@@ -188,9 +263,9 @@ if ($ValidateRef) {
     return
 }
 
-foreach ($family in $policy.families) {
-    $baseRange = Get-Range $baseline[$policy.versionFile] $family
-    $oldRange = Get-Range $current[$policy.versionFile] $family
+foreach ($family in $families) {
+    $baseRange = Get-Range $baseline[$versionFile] $family
+    $oldRange = Get-Range $current[$versionFile] $family
     if ($baseRange.Maximum -ne $oldRange.Maximum) { throw "The maintenance and target dependency upper bounds differ." }
     $floor = if ($baseRange.Minimum -lt $oldRange.Minimum) { $baseRange.Minimum } else { $oldRange.Minimum }
     $oldEntries = @($files | ForEach-Object { Get-Entries $current[$_] $_ $family $floor $baseRange.Maximum })
@@ -241,8 +316,8 @@ foreach ($file in $edits.Keys) {
 $year = [Math]::Max($previousYear, $baselineYear)
 if ((Get-Date).Year - [Math]::Min($previousYear, $baselineYear) -ge 5) { $year = [Math]::Max($year, (Get-Date).Year - 1) }
 if ($year -ne $previousYear) {
-    $current[$policy.versionFile] = [regex]::Replace($current[$policy.versionFile], '(<VersionStartYear\b[^>]*>)\d{4}(</VersionStartYear>)', "`${1}$year`${2}", [Text.RegularExpressions.RegexOptions]::None, $timeout)
-    $current[$policy.versionFile] = [regex]::Replace($current[$policy.versionFile], '(year(?: minus |-))\d{4}', "`${1}$year", [Text.RegularExpressions.RegexOptions]::None, $timeout)
+    $current[$versionFile] = [regex]::Replace($current[$versionFile], '(<VersionStartYear\b[^>]*>)\d{4}(</VersionStartYear>)', "`${1}$year`${2}", [Text.RegularExpressions.RegexOptions]::None, $timeout)
+    $current[$versionFile] = [regex]::Replace($current[$versionFile], '(year(?: minus |-))\d{4}', "`${1}$year", [Text.RegularExpressions.RegexOptions]::None, $timeout)
 }
 if ($year -ne $baselineYear) { $changes += @{ Name = "VersionStartYear"; Previous = $baselineYear; Version = $year } }
 $written = @()

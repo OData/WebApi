@@ -6,6 +6,7 @@ param(
     [ValidatePattern('^[0-9a-f]{40,64}$')][string] $BaselineRef,
     [string] $ValidateRef,
     [switch] $VerifyRestoredPackages,
+    [switch] $AlignRestoredPackages,
     [string] $NuGetBaseUrl = "https://api.nuget.org/v3-flatcontainer"
 )
 
@@ -167,16 +168,24 @@ function Get-Range {
     return @{ Minimum = Convert-Version $matches[0].Groups["value"].Value; Maximum = Convert-Version $matches[0].Groups["maximum"].Value; Match = $matches[0] }
 }
 
+function Convert-FrameworkVersion {
+    param([string] $Framework)
+    if ($Framework -notmatch '^net(?<digits>[1-4]\d{1,3})$') { throw "Unsupported legacy asset framework: $Framework" }
+    return Convert-Version (([char[]]$Matches["digits"]) -join ".")
+}
+
 function Get-Entries {
     param([string] $Text, [string] $File, $Family, [version] $Floor, [version] $Maximum)
     $search = [regex]::Replace($Text, '(?s)<!--.*?-->', { param($match) " " * $match.Length }, [Text.RegularExpressions.RegexOptions]::None, $timeout)
+    $targets = [regex]::Matches($search, '<TargetFrameworkVersion>\s*v(?<value>\d+(?:\.\d+){1,3})\s*</TargetFrameworkVersion>', [Text.RegularExpressions.RegexOptions]::IgnoreCase, $timeout)
+    $targetFramework = if ($targets.Count -eq 1 -and ![regex]::IsMatch($search, '<TargetFrameworkProfile>\s*[^<\s]', [Text.RegularExpressions.RegexOptions]::IgnoreCase, $timeout)) { Convert-Version $targets[0].Groups["value"].Value } else { $null }
     foreach ($package in $Family.packages) {
         $id = [regex]::Escape($package)
         $patterns = @(
             @{ Kind = "Package"; Pattern = '<(?:PackageReference|PackageVersion)\b(?=[^>]*\bInclude\s*=\s*["'']' + $id + '["''])[^>]*\bVersion\s*=\s*["''](?<value>' + $versionPattern + ')["'']' },
             @{ Kind = "Package"; Pattern = '<package\b(?=[^>]*\bid\s*=\s*["'']' + $id + '["''])[^>]*\bversion\s*=\s*["''](?<value>' + $versionPattern + ')["'']' },
             @{ Kind = "Assembly"; Pattern = '<Reference\b[^>]*\bInclude\s*=\s*["'']' + $id + ',\s*Version=(?<value>\d+\.\d+\.\d+\.\d+)' },
-            @{ Kind = "Hint"; Pattern = '<HintPath>[^<]*[\\/]' + $id + '\.(?<value>' + $versionPattern + ')[\\/]' }
+            @{ Kind = "Hint"; Pattern = '<HintPath>[^<]*[\\/]' + $id + '\.(?<value>' + $versionPattern + ')[\\/](?:lib[\\/](?<framework>net[1-4]\d{1,3})[\\/])?' }
         )
         foreach ($pattern in $patterns) {
             foreach ($match in [regex]::Matches($search, $pattern.Pattern, [Text.RegularExpressions.RegexOptions]::IgnoreCase, $timeout)) {
@@ -185,6 +194,11 @@ function Get-Entries {
                 if ($number -lt $Floor) { continue }
                 if ($Maximum -and $number -ge $Maximum) { throw "$package is outside its configured range in $File." }
                 [pscustomobject]@{ File = $File; Package = $package; Kind = $pattern.Kind; Index = $value.Index; Length = $value.Length; Value = $value.Value; Number = $number }
+                $framework = $match.Groups["framework"]
+                if ($framework.Success -and $targetFramework) {
+                    if ((Convert-FrameworkVersion $framework.Value) -gt $targetFramework) { throw "A legacy package framework is incompatible with $File." }
+                    [pscustomobject]@{ File = $File; Package = $package; Kind = "Framework"; Index = $framework.Index; Length = $framework.Length; Value = $framework.Value; Number = $number; MaximumFramework = $targetFramework }
+                }
             }
         }
     }
@@ -225,7 +239,7 @@ $edits = @{}
 $managed = @($versionFile)
 $restore = @($restoreProjects)
 
-if ($VerifyRestoredPackages) {
+if ($VerifyRestoredPackages -or $AlignRestoredPackages) {
     foreach ($family in $families) {
         $range = Get-Range $current[$versionFile] $family
         foreach ($file in @($files | Where-Object { $_ -like "*.csproj" })) {
@@ -236,12 +250,31 @@ if ($VerifyRestoredPackages) {
                     if ($match.Groups["value"].Index -notin @($entries | Where-Object Kind -eq "Hint").Index) { continue }
                     if ((Convert-Version $match.Groups["value"].Value) -lt $range.Minimum) { continue }
                     $asset = [IO.Path]::GetFullPath((Join-Path (Split-Path (Join-Path $root $file) -Parent) $match.Groups["path"].Value))
-                    if (!$asset.StartsWith($root.TrimEnd("\", "/") + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase) -or !(Test-Path -LiteralPath $asset -PathType Leaf)) { throw "A restored legacy package asset is unavailable for $file." }
+                    if (!$asset.StartsWith($root.TrimEnd("\", "/") + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { throw "A restored legacy package asset is unavailable for ${file}: $($match.Groups["path"].Value)" }
+                    if ($AlignRestoredPackages -and !(Test-Path -LiteralPath $asset -PathType Leaf)) {
+                        $framework = @($entries | Where-Object { $_.Kind -eq "Framework" -and $_.Package -eq $package -and $_.Index -ge $match.Groups["path"].Index -and $_.Index -lt ($match.Groups["path"].Index + $match.Groups["path"].Length) })
+                        $lib = Split-Path (Split-Path $asset -Parent) -Parent
+                        if ($framework.Count -eq 1 -and (Test-Path -LiteralPath $lib -PathType Container)) {
+                            $name = [IO.Path]::GetFileName($asset)
+                            $candidates = @(Get-ChildItem -LiteralPath $lib -Directory | Where-Object { $_.Name -match '^net[1-4]\d{1,3}$' } | Where-Object { (Convert-FrameworkVersion $_.Name) -le $framework[0].MaximumFramework -and (Test-Path -LiteralPath (Join-Path $_.FullName $name) -PathType Leaf) } | Sort-Object { Convert-FrameworkVersion $_.Name } -Descending)
+                            if ($candidates.Count) {
+                                $asset = Join-Path $candidates[0].FullName $name
+                                if (!$edits.ContainsKey($file)) { $edits[$file] = @() }
+                                $edits[$file] += @{ Index = $framework[0].Index; Length = $framework[0].Length; Value = $candidates[0].Name }
+                            }
+                        }
+                    }
+                    if (!(Test-Path -LiteralPath $asset -PathType Leaf)) { throw "A restored legacy package asset is unavailable for ${file}: $($match.Groups["path"].Value)" }
                     $references = @($entries | Where-Object { $_.Package -eq $package -and $_.Kind -eq "Assembly" })
                     if ($references.Count -and @($references | Where-Object { $_.Number -ne [Reflection.AssemblyName]::GetAssemblyName($asset).Version }).Count) { throw "A restored assembly version does not match the legacy reference in $file." }
                 }
             }
         }
+    }
+    foreach ($file in $edits.Keys) {
+        foreach ($edit in @($edits[$file] | Sort-Object Index -Descending)) { $current[$file] = $current[$file].Remove($edit.Index, $edit.Length).Insert($edit.Index, $edit.Value) }
+        [IO.File]::WriteAllBytes((Join-Path $root $file), $fileEncodings[$file].GetBytes($current[$file]))
+        Write-Host "Aligned restored legacy package references in $file."
     }
     return
 }
@@ -316,6 +349,7 @@ foreach ($family in $families) {
     }
     $number = Convert-Version $latest
     foreach ($entry in $oldEntries) {
+        if ($entry.Kind -eq "Framework") { continue }
         $value = if ($entry.Kind -eq "Assembly") { $number.ToString(4) } else { $latest }
         if ($entry.Value -cne $value) {
             if (!$edits.ContainsKey($entry.File)) { $edits[$entry.File] = @() }

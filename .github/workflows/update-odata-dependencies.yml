@@ -83,7 +83,7 @@ jobs:
                   & $msbuild $path /t:Restore /p:RestorePackagesConfig=true /p:RestoreRepositoryPath="$pwd\target\sln\packages" /nologo /verbosity:minimal
               }
           }
-          ./automation/.github/scripts/Update-ODataDependencies.ps1 -RepositoryPath target -VerifyRestoredPackages
+          ./automation/.github/scripts/Update-ODataDependencies.ps1 -RepositoryPath target -AlignRestoredPackages
       - name: Open or refresh maintenance PR
         if: steps.update.outputs.changed == 'true' || steps.update.outputs.has-updates == 'true'
         env:
